@@ -11,3 +11,5 @@ replay_*.log
 run_server.bat
 HELP.md
 *.md
+src/main/resources/application.properties
+application.properties
