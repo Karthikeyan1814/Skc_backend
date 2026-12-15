@@ -9,11 +9,13 @@ import org.springframework.web.bind.annotation.*;
 import skc.client.project.SKC_Backend_Files.Repo.BillingDocumentRepo;
 import skc.client.project.SKC_Backend_Files.Repo.ClientRepo;
 import skc.client.project.SKC_Backend_Files.Repo.FirmSettingsRepo;
+import skc.client.project.SKC_Backend_Files.Repo.HomePageContentRepo;
 import skc.client.project.SKC_Backend_Files.Service.EmailService;
 import skc.client.project.SKC_Backend_Files.Wrapper.AuthUser;
 import skc.client.project.SKC_Backend_Files.entity.BillingDocument;
 import skc.client.project.SKC_Backend_Files.entity.Client;
 import skc.client.project.SKC_Backend_Files.entity.FirmSettings;
+import skc.client.project.SKC_Backend_Files.entity.HomePageContent;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -30,6 +32,9 @@ public class BillingController {
 
     @Autowired
     private FirmSettingsRepo firmRepo;
+
+    @Autowired
+    private HomePageContentRepo homePageContentRepo;
 
     @Autowired
     private EmailService emailService;
@@ -71,6 +76,7 @@ public class BillingController {
         if (payload.containsKey("name") && payload.get("name") != null) firm.setName(String.valueOf(payload.get("name")));
         if (payload.containsKey("subTitle") && payload.get("subTitle") != null) firm.setSubTitle(String.valueOf(payload.get("subTitle")));
         if (payload.containsKey("address") && payload.get("address") != null) firm.setAddress(String.valueOf(payload.get("address")));
+        if (payload.containsKey("addressLine2")) firm.setAddressLine2(payload.get("addressLine2") != null ? String.valueOf(payload.get("addressLine2")) : "");
         if (payload.containsKey("city") && payload.get("city") != null) firm.setCity(String.valueOf(payload.get("city")));
         if (payload.containsKey("phone") && payload.get("phone") != null) firm.setPhone(String.valueOf(payload.get("phone")));
         if (payload.containsKey("email") && payload.get("email") != null) firm.setEmail(String.valueOf(payload.get("email")));
@@ -78,14 +84,39 @@ public class BillingController {
         if (payload.containsKey("pan") && payload.get("pan") != null) firm.setPan(String.valueOf(payload.get("pan")));
         if (payload.containsKey("state") && payload.get("state") != null) firm.setState(String.valueOf(payload.get("state")));
         if (payload.containsKey("stateCode") && payload.get("stateCode") != null) firm.setStateCode(String.valueOf(payload.get("stateCode")));
+        if (payload.containsKey("advisorName") && payload.get("advisorName") != null) firm.setAdvisorName(String.valueOf(payload.get("advisorName")));
+        if (payload.containsKey("advisorTitle") && payload.get("advisorTitle") != null) firm.setAdvisorTitle(String.valueOf(payload.get("advisorTitle")));
         if (payload.containsKey("bankName") && payload.get("bankName") != null) firm.setBankName(String.valueOf(payload.get("bankName")));
         if (payload.containsKey("accountName") && payload.get("accountName") != null) firm.setAccountName(String.valueOf(payload.get("accountName")));
         if (payload.containsKey("accountNumber") && payload.get("accountNumber") != null) firm.setAccountNumber(String.valueOf(payload.get("accountNumber")));
         if (payload.containsKey("ifscCode") && payload.get("ifscCode") != null) firm.setIfscCode(String.valueOf(payload.get("ifscCode")));
         if (payload.containsKey("branch") && payload.get("branch") != null) firm.setBranch(String.valueOf(payload.get("branch")));
         if (payload.containsKey("upiId") && payload.get("upiId") != null) firm.setUpiId(String.valueOf(payload.get("upiId")));
+        if (payload.containsKey("logoMode") && payload.get("logoMode") != null) firm.setLogoMode(String.valueOf(payload.get("logoMode")));
+        if (payload.containsKey("logoImage")) firm.setLogoImage(payload.get("logoImage") != null ? String.valueOf(payload.get("logoImage")) : null);
+        if (payload.containsKey("paymentQrMode") && payload.get("paymentQrMode") != null) firm.setPaymentQrMode(String.valueOf(payload.get("paymentQrMode")));
+        if (payload.containsKey("paymentQrImage")) firm.setPaymentQrImage(payload.get("paymentQrImage") != null ? String.valueOf(payload.get("paymentQrImage")) : null);
+        if (payload.containsKey("invoiceTerms") && payload.get("invoiceTerms") != null) firm.setInvoiceTerms(String.valueOf(payload.get("invoiceTerms")));
+        if (payload.containsKey("signatoryLabel") && payload.get("signatoryLabel") != null) firm.setSignatoryLabel(String.valueOf(payload.get("signatoryLabel")));
+        if (payload.containsKey("brandingJson")) firm.setBrandingJson(payload.get("brandingJson") != null ? String.valueOf(payload.get("brandingJson")) : null);
 
         FirmSettings saved = firmRepo.save(firm);
+
+        // Keep HomePageContent office address & contacts synced when requested (or when edited via Common Settings)
+        boolean syncHome = Boolean.TRUE.equals(payload.get("syncHomeContent"))
+                || "true".equalsIgnoreCase(String.valueOf(payload.get("syncHomeContent")));
+        if (syncHome) {
+            homePageContentRepo.findByPageKey("HOME").ifPresent(home -> {
+                if (saved.getAddress() != null && !saved.getAddress().isBlank()) home.setOfficeAddressLine1(saved.getAddress());
+                if (saved.getAddressLine2() != null) home.setOfficeAddressLine2(saved.getAddressLine2());
+                if (saved.getCity() != null && !saved.getCity().isBlank()) home.setOfficeAddressCity(saved.getCity());
+                if (saved.getPhone() != null && !saved.getPhone().isBlank()) home.setContactPhone(saved.getPhone());
+                if (saved.getEmail() != null && !saved.getEmail().isBlank()) home.setContactEmail(saved.getEmail());
+                if (saved.getAdvisorName() != null && !saved.getAdvisorName().isBlank()) home.setOfficeAdvisorName(saved.getAdvisorName());
+                if (saved.getAdvisorTitle() != null && !saved.getAdvisorTitle().isBlank()) home.setOfficeAdvisorTitle(saved.getAdvisorTitle());
+                homePageContentRepo.save(home);
+            });
+        }
         Map<String, Object> res = new HashMap<>();
         res.put("status", "success");
         res.put("message", "Official Firm & Banking details saved successfully");
@@ -127,6 +158,12 @@ public class BillingController {
             doc.setClientAddress((String) payload.get("clientAddress"));
             doc.setClientState((String) payload.get("clientState"));
             doc.setClientStateCode((String) payload.get("clientStateCode"));
+
+            if (payload.get("clientId") != null && !String.valueOf(payload.get("clientId")).isBlank()) {
+                try {
+                    doc.setClientId(Long.parseLong(String.valueOf(payload.get("clientId"))));
+                } catch (Exception ignored) {}
+            }
 
             // Match Client in database to associate clientId and auto-fill email if missing
             if (clientMobile != null && !clientMobile.isEmpty()) {

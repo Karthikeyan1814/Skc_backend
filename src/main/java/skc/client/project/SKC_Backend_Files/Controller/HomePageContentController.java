@@ -3,6 +3,7 @@ package skc.client.project.SKC_Backend_Files.Controller;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import skc.client.project.SKC_Backend_Files.Repo.FirmSettingsRepo;
 import skc.client.project.SKC_Backend_Files.Repo.HomePageContentRepo;
 import skc.client.project.SKC_Backend_Files.entity.HomePageContent;
 
@@ -15,6 +16,9 @@ public class HomePageContentController {
 
     @Autowired
     private HomePageContentRepo contentRepo;
+
+    @Autowired
+    private FirmSettingsRepo firmRepo;
 
     // Helper to get or initialize default content
     private HomePageContent getOrCreateDefault() {
@@ -93,6 +97,26 @@ public class HomePageContentController {
         if (updated.getOfficeAddressCity() != null) current.setOfficeAddressCity(updated.getOfficeAddressCity());
 
         HomePageContent saved = contentRepo.save(current);
+
+        // Also keep FirmSettings address/phone/email synced when Home office coordinates are updated
+        firmRepo.findById(1L).ifPresent(firm -> {
+            if (saved.getOfficeAddressLine1() != null && !saved.getOfficeAddressLine1().isBlank()) {
+                firm.setAddress(saved.getOfficeAddressLine1());
+            }
+            if (saved.getOfficeAddressLine2() != null) {
+                firm.setAddressLine2(saved.getOfficeAddressLine2());
+            }
+            if (saved.getOfficeAddressCity() != null && !saved.getOfficeAddressCity().isBlank()) {
+                firm.setCity(saved.getOfficeAddressCity());
+            }
+            if (saved.getOfficeAdvisorName() != null && !saved.getOfficeAdvisorName().isBlank()) {
+                firm.setAdvisorName(saved.getOfficeAdvisorName());
+            }
+            if (saved.getOfficeAdvisorTitle() != null && !saved.getOfficeAdvisorTitle().isBlank()) {
+                firm.setAdvisorTitle(saved.getOfficeAdvisorTitle());
+            }
+            firmRepo.save(firm);
+        });
 
         response.put("status", "success");
         response.put("message", "Home page content updated successfully");

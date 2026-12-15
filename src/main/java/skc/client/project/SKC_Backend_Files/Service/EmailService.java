@@ -1080,14 +1080,14 @@ public class EmailService {
             String to = doc.getClientEmail().trim();
             boolean isReceipt = "RECEIPT".equalsIgnoreCase(doc.getType());
             String firmName = (firm != null && firm.getName() != null) ? firm.getName() : "Sri Kathiravan & Co.";
-            String docTitle = isReceipt ? "Official Payment Receipt" : "Official Tax Invoice";
+            String docTitle = isReceipt ? "Official Payment Receipt" : "Official Invoice";
             String docNumber = doc.getDocNumber() != null ? doc.getDocNumber() : "DOC";
             String subject = String.format("📄 %s (%s) – %s", docTitle, docNumber, firmName);
 
             String clientName = doc.getClientName() != null ? doc.getClientName() : "Valued Client";
             String clientLegalName = doc.getClientLegalName() != null ? doc.getClientLegalName() : clientName;
-            String date = doc.getDocDate() != null ? doc.getDocDate() : "";
-            String dueDate = doc.getDueDate() != null ? doc.getDueDate() : "Immediate";
+            String date = formatDdMmYyyy(doc.getDocDate() != null ? doc.getDocDate() : "");
+            String dueDate = doc.getDueDate() != null ? formatDdMmYyyy(doc.getDueDate()) : "Immediate";
             double totalAmount = doc.getTotalAmount() != null ? doc.getTotalAmount() : 0.0;
             double paidAmount = doc.getPaidAmount() != null ? doc.getPaidAmount() : 0.0;
             double remainingDue = doc.getRemainingBalance() != null ? Math.max(0.0, doc.getRemainingBalance()) : 0.0;
@@ -1182,8 +1182,8 @@ public class EmailService {
 
                       <!-- Action Button -->
                       <div style="text-align:center; margin:28px 0 16px;">
-                        <p style="font-size:12.5px; color:#64748b; margin-bottom:12px;">Login to your client dashboard to view your complete billing ledger and print tax invoices:</p>
-                        <a href="http://localhost:5173/Client/Billing" style="background:%s; color:#ffffff; padding:12px 28px; border-radius:8px; text-decoration:none; font-size:14px; font-weight:700; display:inline-block; box-shadow:0 4px 14px rgba(37,99,235,0.3);">
+                        <p style="font-size:12.5px; color:#64748b; margin-bottom:12px;">Login to your client dashboard to view your complete billing ledger and print invoices:</p>
+                        <a href="https://www.srikathiravanandco.in/Client/Billing" style="background:%s; color:#ffffff; padding:12px 28px; border-radius:8px; text-decoration:none; font-size:14px; font-weight:700; display:inline-block; box-shadow:0 4px 14px rgba(37,99,235,0.3);">
                           View in Client Portal &rarr;
                         </a>
                       </div>
@@ -1228,6 +1228,15 @@ public class EmailService {
         } catch (Exception e) {
             System.err.println("Failed to send invoice email to " + doc.getClientEmail() + ": " + e.getMessage());
         }
+    }
+
+    private String formatDdMmYyyy(String rawDate) {
+        if (rawDate == null || rawDate.isBlank()) return "";
+        String trimmed = rawDate.trim();
+        if (trimmed.matches("^\\d{4}-\\d{2}-\\d{2}.*")) {
+            return trimmed.substring(8, 10) + "/" + trimmed.substring(5, 7) + "/" + trimmed.substring(0, 4);
+        }
+        return trimmed;
     }
 }
 
