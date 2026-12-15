@@ -42,6 +42,7 @@ public class SecurityConfig {
                     // Strictly limited public endpoints
                     auth.requestMatchers(
                             "/error",
+                            "/robots.txt",
                             "/skc/SignIn/**",
                             "/skc/Public/**",
                             "/Public/**"
