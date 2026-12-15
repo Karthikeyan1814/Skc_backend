@@ -469,7 +469,6 @@ public class EmailService {
             sendHtmlEmail(to, "Membership Application Received – Sri Kathiravan & Co", html);
         } catch (Exception e) {
             System.err.println("Failed to send membership confirmation: " + e.getMessage());
-            e.printStackTrace();
         }
     }
 
@@ -504,7 +503,6 @@ public class EmailService {
             sendHtmlEmail(adminEmail, "[Sri Kathiravan & Co.] New Membership Request – " + clientName, html);
         } catch (Exception e) {
             System.err.println("Failed to send admin alert: " + e.getMessage());
-            e.printStackTrace();
         }
     }
 
@@ -554,7 +552,6 @@ public class EmailService {
             System.out.println(">>> [EmailService] Staff login OTP dispatched to Admin (" + adminEmail + ") for staff: " + staffName);
         } catch (Exception e) {
             System.err.println("Failed to send staff login admin OTP: " + e.getMessage());
-            e.printStackTrace();
         }
     }
 
@@ -602,7 +599,6 @@ public class EmailService {
             sendHtmlEmail(to, "🎉 Your " + planType + " Membership is Active – Sri Kathiravan & Co", html);
         } catch (Exception e) {
             System.err.println("Failed to send activation email: " + e.getMessage());
-            e.printStackTrace();
         }
     }
 
@@ -966,7 +962,6 @@ public class EmailService {
             sendHtmlEmail(toEmail, "🎉 Welcome to Sri Kathiravan & Co. – Your Account Credentials & Access Details", html);
         } catch (Exception e) {
             System.err.println("Failed to dispatch welcome email to " + toEmail + ": " + e.getMessage());
-            e.printStackTrace();
         }
     }
 

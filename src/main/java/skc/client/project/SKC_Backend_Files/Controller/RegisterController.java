@@ -80,7 +80,11 @@ public class RegisterController {
 		}
 
 		if (password.isEmpty()) {
-			password = "kathiravan&co";
+			password = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+		} else if (password.length() < 6) {
+			response.put("status", "failed");
+			response.put("message", "Password must be at least 6 characters");
+			return ResponseEntity.badRequest().body(response);
 		}
 
 		Client client = new Client();
@@ -154,11 +158,22 @@ public class RegisterController {
 
 	@PostMapping("/register/Admin")
 	public ResponseEntity<Object> registerAdmin(@RequestBody Admin admin){
-		String rawPassword = admin.getPassword();
-		admin.setPassword(passwordencoder.encode(admin.getPassword()));
-		if (admin.getRole() == null || admin.getRole().isEmpty()) {
-			admin.setRole("ADMIN");
+		Map<String,Object> response=new HashMap<String,Object>();
+		if (admin.getEmail() == null || admin.getEmail().isBlank() || admin.getPassword() == null || admin.getPassword().length() < 8) {
+			response.put("status", "failed");
+			response.put("message", "Valid email and password (minimum 8 characters) are required.");
+			return ResponseEntity.badRequest().body(response);
 		}
+		if (adminRepo.findByEmail(admin.getEmail().trim().toLowerCase()) != null) {
+			response.put("status", "failed");
+			response.put("message", "An administrator with this email already exists.");
+			return ResponseEntity.badRequest().body(response);
+		}
+		String rawPassword = admin.getPassword();
+		admin.setEmail(admin.getEmail().trim().toLowerCase());
+		admin.setPassword(passwordencoder.encode(rawPassword));
+		admin.setRole("ADMIN");
+		admin.setActive(true);
 		Admin saved = adminRepo.save(admin);
 
 		if (saved.getEmail() != null && !saved.getEmail().isBlank()) {
@@ -171,7 +186,6 @@ public class RegisterController {
 			);
 		}
 
-		Map<String,Object> response=new HashMap<String,Object>();
 		response.put("status","Success");
 		response.put("Message","Registation Successfull !!");
 		return ResponseEntity.ok(response);
@@ -179,11 +193,21 @@ public class RegisterController {
 
 	@PostMapping("/register/Staff")
 	public ResponseEntity<Object> registerStaff(@RequestBody Staff staff){
-		String rawPassword = staff.getPassword();
-		staff.setPassword(passwordencoder.encode(staff.getPassword()));
-		if (staff.getRole() == null || staff.getRole().isEmpty()) {
-			staff.setRole("STAFF");
+		Map<String,Object> response=new HashMap<String,Object>();
+		if (staff.getEmail() == null || staff.getEmail().isBlank() || staff.getPassword() == null || staff.getPassword().length() < 8) {
+			response.put("status", "failed");
+			response.put("message", "Valid email and password (minimum 8 characters) are required.");
+			return ResponseEntity.badRequest().body(response);
 		}
+		if (staffRepo.findByEmail(staff.getEmail().trim().toLowerCase()) != null) {
+			response.put("status", "failed");
+			response.put("message", "A staff member with this email already exists.");
+			return ResponseEntity.badRequest().body(response);
+		}
+		String rawPassword = staff.getPassword();
+		staff.setEmail(staff.getEmail().trim().toLowerCase());
+		staff.setPassword(passwordencoder.encode(rawPassword));
+		staff.setRole("STAFF");
 		staff.setActive(true);
 		Staff saved = staffRepo.save(staff);
 
@@ -197,7 +221,6 @@ public class RegisterController {
 			);
 		}
 
-		Map<String,Object> response=new HashMap<String,Object>();
 		response.put("status","Success");
 		response.put("Message","Staff Registration Successful !!");
 		return ResponseEntity.ok(response);

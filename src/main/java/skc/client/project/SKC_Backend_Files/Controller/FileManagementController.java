@@ -19,9 +19,10 @@ import skc.client.project.SKC_Backend_Files.entity.Client;
 import skc.client.project.SKC_Backend_Files.entity.FileEntity;
 import skc.client.project.SKC_Backend_Files.entity.FolderEntity;
 import skc.client.project.SKC_Backend_Files.entity.Staff;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.multipart.MultipartFile;
-import software.amazon.awssdk.core.ResponseBytes;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -29,6 +30,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequ
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -51,6 +53,64 @@ public class FileManagementController {
 
     @Value("${aws.bucketName}")
     private String bucketName;
+
+    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
+            "pdf", "png", "jpg", "jpeg", "webp", "gif",
+            "doc", "docx", "xls", "xlsx", "csv", "txt",
+            "ppt", "pptx", "zip", "json"
+    );
+
+    private static final Set<String> SAFE_INLINE_CONTENT_TYPES = Set.of(
+            "application/pdf",
+            "image/png",
+            "image/jpeg",
+            "image/jpg",
+            "image/webp",
+            "image/gif"
+    );
+
+    private String sanitizeFileName(String name) {
+        if (name == null || name.isBlank()) {
+            return "document";
+        }
+        String base = name.replace("\\", "/");
+        int slashIdx = base.lastIndexOf('/');
+        if (slashIdx >= 0) {
+            base = base.substring(slashIdx + 1);
+        }
+        base = base.replace("..", "")
+                .replaceAll("[\\r\\n\\t\\u0000-\\u001f\"]", "")
+                .replaceAll("[^a-zA-Z0-9._\\- ()]", "_")
+                .trim();
+        return base.isEmpty() ? "document" : base;
+    }
+
+    private boolean isAllowedFileExtension(String fileName) {
+        if (fileName == null) return false;
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) return false;
+        String ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return ALLOWED_EXTENSIONS.contains(ext);
+    }
+
+    private String safeContentDisposition(String dispositionType, String fileName) {
+        return dispositionType + "; filename=\"" + sanitizeFileName(fileName) + "\"";
+    }
+
+    private MediaType resolveSafeMediaType(String rawContentType) {
+        if (rawContentType == null || rawContentType.isBlank()) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
+        String normalized = rawContentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+        if (normalized.contains("html") || normalized.contains("svg") || normalized.contains("javascript") || normalized.contains("xml")) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
+        try {
+            return MediaType.parseMediaType(normalized);
+        } catch (Exception e) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
+    }
 
     private String resolveUploaderDisplayName(AuthUser user) {
         if (user == null) return "System";
@@ -223,11 +283,17 @@ public class FileManagementController {
     private ResponseEntity<Object> doGenerateUploadUrl(Map<String, Object> body, AuthUser user) {
         Map<String, Object> response = new HashMap<>();
 
-        String filename = (String) body.get("filename");
-        String contentType = (String) body.getOrDefault("contentType", "application/octet-stream");
-        String category = (String) body.getOrDefault("category", "IMPORTANT");
-        String expirationDateStr = (String) body.get("expirationDate");
-        String targetAudience = (String) body.getOrDefault("targetAudience", "CLIENT");
+        String rawFilename = body != null ? (String) body.get("filename") : null;
+        String filename = sanitizeFileName(rawFilename);
+        if (!isAllowedFileExtension(filename)) {
+            response.put("status", "failed");
+            response.put("message", "Unsupported or unsafe file type. Allowed: PDF, Images, Office Docs, CSV, TXT, ZIP, JSON.");
+            return ResponseEntity.badRequest().body(response);
+        }
+        String contentType = body != null ? (String) body.getOrDefault("contentType", "application/octet-stream") : "application/octet-stream";
+        String category = body != null ? (String) body.getOrDefault("category", "IMPORTANT") : "IMPORTANT";
+        String expirationDateStr = body != null ? (String) body.get("expirationDate") : null;
+        String targetAudience = body != null ? (String) body.getOrDefault("targetAudience", "CLIENT") : "CLIENT";
 
         Long clientId = null;
         if (body.get("clientId") != null && !body.get("clientId").toString().isEmpty()) {
@@ -396,6 +462,12 @@ public class FileManagementController {
                 String ext = file.getOriginalFilename().substring(file.getOriginalFilename().lastIndexOf("."));
                 originalName = originalName + ext;
             }
+            originalName = sanitizeFileName(originalName);
+            if (!isAllowedFileExtension(originalName)) {
+                response.put("status", "failed");
+                response.put("message", "Unsupported or unsafe file type. Allowed: PDF, Images, Office Docs, CSV, TXT, ZIP, JSON.");
+                return ResponseEntity.badRequest().body(response);
+            }
 
             String contentType = file.getContentType() != null ? file.getContentType() : "application/octet-stream";
 
@@ -414,14 +486,16 @@ public class FileManagementController {
                 direction = "PERSONAL";
             }
 
-            // Stream directly to AWS S3 using AWS SDK
+            // Stream directly to AWS S3 using AWS SDK (zero full-file heap buffering)
             PutObjectRequest putRequest = PutObjectRequest.builder()
                     .bucket(bucketName)
                     .key(objectKey)
                     .contentType(contentType)
                     .build();
 
-            s3Client.putObject(putRequest, software.amazon.awssdk.core.sync.RequestBody.fromBytes(file.getBytes()));
+            try (InputStream in = file.getInputStream()) {
+                s3Client.putObject(putRequest, software.amazon.awssdk.core.sync.RequestBody.fromInputStream(in, file.getSize()));
+            }
 
             // Save active entity in Postgres
             FileEntity fileEntity = new FileEntity();
@@ -498,9 +572,9 @@ public class FileManagementController {
             response.put("file", fileMap);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            e.printStackTrace();
+            System.err.println("Failed to upload file to AWS S3: " + e.getMessage());
             response.put("status", "failed");
-            response.put("message", "Failed to upload file to AWS S3: " + e.getMessage());
+            response.put("message", "Failed to upload file to AWS S3.");
             return ResponseEntity.internalServerError().body(response);
         }
     }
@@ -569,10 +643,16 @@ public class FileManagementController {
             return ResponseEntity.badRequest().body(response);
         }
         String dateStr = body.get("expirationDate");
-        if (dateStr == null || dateStr.isEmpty()) {
+        if (dateStr == null || dateStr.isBlank()) {
             file.setExpirationDate(null);
         } else {
-            file.setExpirationDate(LocalDate.parse(dateStr));
+            try {
+                file.setExpirationDate(LocalDate.parse(dateStr.trim()));
+            } catch (java.time.format.DateTimeParseException ex) {
+                response.put("status", "failed");
+                response.put("message", "Invalid expiration date format. Use YYYY-MM-DD.");
+                return ResponseEntity.badRequest().body(response);
+            }
         }
         file.setExtensionRequested(false);
         fileRepo.save(file);
@@ -605,23 +685,46 @@ public class FileManagementController {
         return ResponseEntity.status(403).body(res);
     }
 
-    // ─── VIEW FILE INLINE (PDF / Images / Docs / Public Shared Links) ───────────
-    @GetMapping({"/Staff/Files/{fileId}/View", "/Admin/Files/{fileId}/View", "/Client/Files/{fileId}/View", "/Public/Files/{fileId}/View", "/Public/Files/{fileId}/Download"})
-    public ResponseEntity<Object> viewFileInline(@PathVariable Long fileId) {
+    // ─── VIEW FILE INLINE (Authenticated & Role-Scoped) ──────────────────────────
+    @GetMapping({"/Staff/Files/{fileId}/View", "/Admin/Files/{fileId}/View", "/Client/Files/{fileId}/View"})
+    public ResponseEntity<Object> viewFileInline(@PathVariable Long fileId, @AuthenticationPrincipal AuthUser user) {
+        if (user == null) {
+            return ResponseEntity.status(401).body(Map.of("status", "failed", "message", "Authentication required"));
+        }
+
         FileEntity file = fileRepo.findById(fileId).orElse(null);
         if (file == null) return ResponseEntity.notFound().build();
 
-        GetObjectRequest getRequest = GetObjectRequest.builder()
-                .bucket(bucketName).key(file.getObjectKey()).build();
+        String role = user.getRole() != null ? user.getRole().toUpperCase(Locale.ROOT) : "";
+        if ("CLIENT".equals(role)) {
+            if (!"ACTIVE".equals(file.getStatus()) || file.getClient() == null || !file.getClient().getId().equals(user.getId())) {
+                return ResponseEntity.status(403).body(Map.of("status", "failed", "message", "Access denied"));
+            }
+            Client client = file.getClient();
+            boolean isMember = client != null
+                    && "MEMBER".equalsIgnoreCase(client.getMembershipStatus())
+                    && client.getMembershipExpiry() != null
+                    && !client.getMembershipExpiry().isBefore(LocalDate.now());
+            if (!isMember && file.isExpired()) {
+                return ResponseEntity.status(410).body(Map.of("status", "expired", "message", "This file has expired."));
+            }
+        } else if ("STAFF".equals(role)) {
+            if ("PERSONAL".equalsIgnoreCase(file.getDirection())
+                    && file.getUploadedById() != null
+                    && !file.getUploadedById().equals(user.getId())) {
+                return ResponseEntity.status(403).body(Map.of("status", "failed", "message", "Access denied"));
+            }
+        }
 
-        ResponseBytes<GetObjectResponse> objectBytes = s3Client.getObjectAsBytes(getRequest);
-        String contentType = file.getContentType() != null && !file.getContentType().isBlank()
-                ? file.getContentType() : "application/pdf";
+        String rawType = file.getContentType() != null && !file.getContentType().isBlank()
+                ? file.getContentType().split(";")[0].trim().toLowerCase(Locale.ROOT)
+                : "application/octet-stream";
 
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + file.getFileName() + "\"")
-                .contentType(MediaType.parseMediaType(contentType))
-                .body(objectBytes.asByteArray());
+        boolean allowInline = SAFE_INLINE_CONTENT_TYPES.contains(rawType);
+        MediaType mediaType = allowInline ? resolveSafeMediaType(rawType) : MediaType.APPLICATION_OCTET_STREAM;
+        String dispositionType = allowInline ? "inline" : "attachment";
+
+        return streamS3Object(file.getObjectKey(), mediaType, dispositionType, file.getFileName());
     }
 
     // ─── CLIENT: Get my files ─────────────────────────────────────────────────────
@@ -629,6 +732,9 @@ public class FileManagementController {
     public ResponseEntity<List<FileEntity>> getMyFiles(
             @AuthenticationPrincipal AuthUser user,
             @RequestParam(required = false) String category) {
+        if (user == null) {
+            return ResponseEntity.status(401).build();
+        }
 
         List<FileEntity> files;
         if (category != null && !category.isEmpty()) {
@@ -672,18 +778,12 @@ public class FileManagementController {
             return ResponseEntity.status(410).body(errorResponse);
         }
 
-        GetObjectRequest getRequest = GetObjectRequest.builder()
-                .bucket(bucketName)
-                .key(file.getObjectKey())
-                .build();
-
-        ResponseBytes<GetObjectResponse> objectBytes = s3Client.getObjectAsBytes(getRequest);
-
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.getFileName() + "\"")
-                .contentType(MediaType.parseMediaType(
-                        file.getContentType() != null ? file.getContentType() : "application/octet-stream"))
-                .body(objectBytes.asByteArray());
+        return streamS3Object(
+                file.getObjectKey(),
+                resolveSafeMediaType(file.getContentType()),
+                "attachment",
+                file.getFileName()
+        );
     }
 
     // ─── ADMIN: Download file (no expiry check) ────────────────────────────────────
@@ -692,15 +792,43 @@ public class FileManagementController {
         FileEntity file = fileRepo.findById(fileId).orElse(null);
         if (file == null) return ResponseEntity.notFound().build();
 
-        GetObjectRequest getRequest = GetObjectRequest.builder()
-                .bucket(bucketName).key(file.getObjectKey()).build();
+        return streamS3Object(
+                file.getObjectKey(),
+                resolveSafeMediaType(file.getContentType()),
+                "attachment",
+                file.getFileName()
+        );
+    }
 
-        ResponseBytes<GetObjectResponse> objectBytes = s3Client.getObjectAsBytes(getRequest);
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.getFileName() + "\"")
-                .contentType(MediaType.parseMediaType(
-                        file.getContentType() != null ? file.getContentType() : "application/octet-stream"))
-                .body(objectBytes.asByteArray());
+    /**
+     * Opens the S3 object stream and returns it via InputStreamResource so Spring MVC's
+     * ResourceHttpMessageConverter writes it directly even under ResponseEntity&lt;Object&gt;.
+     */
+    private ResponseEntity<Object> streamS3Object(String objectKey, MediaType mediaType, String dispositionType, String fileName) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return ResponseEntity.status(404).body(Map.of("status", "failed", "message", "File object key is missing"));
+        }
+        String contentDisposition = safeContentDisposition(dispositionType, fileName);
+        GetObjectRequest getRequest = GetObjectRequest.builder()
+                .bucket(bucketName)
+                .key(objectKey)
+                .build();
+        try {
+            ResponseInputStream<GetObjectResponse> s3Stream = s3Client.getObject(getRequest);
+            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .contentType(mediaType);
+            Long contentLength = s3Stream.response() != null ? s3Stream.response().contentLength() : null;
+            if (contentLength != null && contentLength >= 0) {
+                builder.contentLength(contentLength);
+            }
+            return builder.body(new InputStreamResource(s3Stream));
+        } catch (NoSuchKeyException e) {
+            return ResponseEntity.status(404).body(Map.of("status", "failed", "message", "File not found in storage"));
+        } catch (S3Exception e) {
+            return ResponseEntity.status(502).body(Map.of("status", "failed", "message", "Unable to retrieve document from storage"));
+        }
     }
 
     // ─── CLIENT: Upload file to own portal ────────────────────────────────────────
@@ -710,9 +838,20 @@ public class FileManagementController {
             @AuthenticationPrincipal AuthUser user) {
 
         Map<String, Object> response = new HashMap<>();
-        String filename = (String) body.get("filename");
-        String contentType = (String) body.getOrDefault("contentType", "application/octet-stream");
-        String category = (String) body.getOrDefault("category", "UPLOADED_BY_CLIENT");
+        if (user == null) {
+            response.put("status", "failed");
+            response.put("message", "Authentication required");
+            return ResponseEntity.status(401).body(response);
+        }
+        String rawFilename = body != null ? (String) body.get("filename") : null;
+        String filename = sanitizeFileName(rawFilename);
+        if (!isAllowedFileExtension(filename)) {
+            response.put("status", "failed");
+            response.put("message", "Unsupported or unsafe file type.");
+            return ResponseEntity.badRequest().body(response);
+        }
+        String contentType = body != null ? (String) body.getOrDefault("contentType", "application/octet-stream") : "application/octet-stream";
+        String category = body != null ? (String) body.getOrDefault("category", "UPLOADED_BY_CLIENT") : "UPLOADED_BY_CLIENT";
 
         String objectKey = "CLIENT/" + user.getId() + "/" + UUID.randomUUID() + "_" + filename;
 
@@ -758,6 +897,11 @@ public class FileManagementController {
         if (file == null) {
             response.put("status", "failed");
             return ResponseEntity.badRequest().body(response);
+        }
+        if (user == null || file.getClient() == null || !file.getClient().getId().equals(user.getId())) {
+            response.put("status", "failed");
+            response.put("message", "Access denied");
+            return ResponseEntity.status(403).body(response);
         }
 
         if (body != null && body.get("size") != null) {
@@ -812,6 +956,12 @@ public class FileManagementController {
                 String ext = file.getOriginalFilename().substring(file.getOriginalFilename().lastIndexOf("."));
                 originalName = originalName + ext;
             }
+            originalName = sanitizeFileName(originalName);
+            if (!isAllowedFileExtension(originalName)) {
+                response.put("status", "failed");
+                response.put("message", "Unsupported or unsafe file type.");
+                return ResponseEntity.badRequest().body(response);
+            }
 
             String contentType = file.getContentType() != null ? file.getContentType() : "application/octet-stream";
             String objectKey = "CLIENT/" + client.getId() + "/" + UUID.randomUUID() + "_" + originalName;
@@ -822,7 +972,9 @@ public class FileManagementController {
                     .contentType(contentType)
                     .build();
 
-            s3Client.putObject(putRequest, software.amazon.awssdk.core.sync.RequestBody.fromBytes(file.getBytes()));
+            try (InputStream in = file.getInputStream()) {
+                s3Client.putObject(putRequest, software.amazon.awssdk.core.sync.RequestBody.fromInputStream(in, file.getSize()));
+            }
 
             FileEntity fileEntity = new FileEntity();
             fileEntity.setFileName(originalName);
@@ -888,9 +1040,9 @@ public class FileManagementController {
             response.put("file", fileMap);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            e.printStackTrace();
+            System.err.println("Client upload error: " + e.getMessage());
             response.put("status", "failed");
-            response.put("message", "Failed to upload file to AWS S3: " + e.getMessage());
+            response.put("message", "Failed to upload file.");
             return ResponseEntity.internalServerError().body(response);
         }
     }
@@ -1117,8 +1269,10 @@ public class FileManagementController {
         try {
             GetObjectRequest getRequest = GetObjectRequest.builder()
                     .bucket(bucketName).key(file.getObjectKey()).build();
-            ResponseBytes<GetObjectResponse> objectBytes = s3Client.getObjectAsBytes(getRequest);
-            byte[] data = objectBytes.asByteArray();
+            byte[] data;
+            try (ResponseInputStream<GetObjectResponse> s3Stream = s3Client.getObject(getRequest)) {
+                data = s3Stream.readAllBytes();
+            }
 
             emailService.sendDocumentEmailWithAttachment(
                     receiverEmail.trim(),
@@ -1186,15 +1340,23 @@ public class FileManagementController {
     public ResponseEntity<Object> deleteFilesBatch(
             @RequestBody Map<String, List<Long>> request,
             @AuthenticationPrincipal AuthUser user) {
-        List<Long> fileIds = request.get("fileIds");
+        List<Long> fileIds = request != null ? request.get("fileIds") : null;
         if (fileIds == null || fileIds.isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "No files specified for deletion"));
         }
+        if (fileIds.size() > 50) {
+            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Cannot delete more than 50 files in a single request."));
+        }
+        boolean isStaff = user != null && "STAFF".equalsIgnoreCase(user.getRole());
         int deletedCount = 0;
         for (Long fileId : fileIds) {
             try {
                 FileEntity file = fileRepo.findById(fileId).orElse(null);
                 if (file != null) {
+                    if (isStaff && "PERSONAL".equalsIgnoreCase(file.getDirection())
+                            && file.getUploadedById() != null && !file.getUploadedById().equals(user.getId())) {
+                        continue;
+                    }
                     if (file.getObjectKey() != null && !file.getObjectKey().isEmpty()) {
                         try {
                             DeleteObjectRequest delReq = DeleteObjectRequest.builder()
@@ -1281,8 +1443,14 @@ public class FileManagementController {
             String ext = oldName.substring(oldName.lastIndexOf("."));
             newName = newName.trim() + ext;
         }
+        newName = sanitizeFileName(newName);
+        if (!isAllowedFileExtension(newName)) {
+            response.put("status", "failed");
+            response.put("message", "Invalid or unsupported file extension.");
+            return ResponseEntity.badRequest().body(response);
+        }
 
-        file.setFileName(newName.trim());
+        file.setFileName(newName);
         fileRepo.save(file);
 
         response.put("status", "success");
@@ -1323,9 +1491,9 @@ public class FileManagementController {
             res.put("dbDeleted", dbDeleted);
             return ResponseEntity.ok(res);
         } catch (Exception e) {
-            e.printStackTrace();
+            System.err.println("Purge error: " + e.getMessage());
             res.put("status", "failed");
-            res.put("error", e.getMessage());
+            res.put("message", "Failed to purge files.");
             return ResponseEntity.internalServerError().body(res);
         }
     }

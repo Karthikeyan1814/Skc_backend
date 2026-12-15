@@ -58,6 +58,24 @@ public class NotificationService {
     }
 
     /**
+     * Mark a notification as read (with optional role/user ownership validation).
+     */
+    public boolean markAsReadOwned(Long notificationId, String role, Long userId) {
+        if (notificationId == null) return false;
+        return notificationRepo.findById(notificationId).map(n -> {
+            if (role != null && !role.equalsIgnoreCase(n.getRecipientRole())) {
+                return false;
+            }
+            if (userId != null && (n.getRecipientId() == null || !userId.equals(n.getRecipientId()))) {
+                return false;
+            }
+            n.setRead(true);
+            notificationRepo.save(n);
+            return true;
+        }).orElse(false);
+    }
+
+    /**
      * Mark a notification as read.
      */
     public void markAsRead(Long notificationId) {
@@ -89,6 +107,23 @@ public class NotificationService {
             return notificationRepo.countByRecipientRoleAndRecipientIdAndReadFalse(role, userId);
         }
         return notificationRepo.countByRecipientRoleAndReadFalse(role);
+    }
+
+    /**
+     * Delete a single notification by ID with ownership check.
+     */
+    public boolean deleteNotificationOwned(Long notificationId, String role, Long userId) {
+        if (notificationId == null) return false;
+        return notificationRepo.findById(notificationId).map(n -> {
+            if (role != null && !role.equalsIgnoreCase(n.getRecipientRole())) {
+                return false;
+            }
+            if (userId != null && (n.getRecipientId() == null || !userId.equals(n.getRecipientId()))) {
+                return false;
+            }
+            notificationRepo.deleteById(notificationId);
+            return true;
+        }).orElse(false);
     }
 
     /**

@@ -5,6 +5,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 import skc.client.project.SKC_Backend_Files.Repo.StaffRepo;
+import skc.client.project.SKC_Backend_Files.Security.JwtFilter;
 import skc.client.project.SKC_Backend_Files.Service.EmailService;
 import skc.client.project.SKC_Backend_Files.entity.Staff;
 
@@ -105,9 +106,9 @@ public class StaffManagementController {
         }
 
         String newPassword = body.get("password");
-        if (newPassword == null || newPassword.length() < 4) {
+        if (newPassword == null || newPassword.length() < 8) {
             response.put("status", "failed");
-            response.put("message", "Password must be at least 4 characters");
+            response.put("message", "Password must be at least 8 characters");
             return ResponseEntity.badRequest().body(response);
         }
 
@@ -131,6 +132,7 @@ public class StaffManagementController {
 
         staff.setActive(!staff.isActive());
         staffRepo.save(staff);
+        JwtFilter.invalidateAccountCache("STAFF", id);
 
         response.put("status", "success");
         response.put("active", staff.isActive());
@@ -147,6 +149,7 @@ public class StaffManagementController {
             return ResponseEntity.badRequest().body(response);
         }
         staffRepo.deleteById(id);
+        JwtFilter.invalidateAccountCache("STAFF", id);
         response.put("status", "success");
         return ResponseEntity.ok(response);
     }

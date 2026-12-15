@@ -50,8 +50,8 @@ public class MembershipController {
         return ResponseEntity.ok(res);
     }
 
-    // ─── PUBLIC: Test email sending directly ──────────────────────────────────────
-    @GetMapping("/Membership/SendSampleEmail")
+    // ─── ADMIN ONLY: Test email sending directly (prevent public spam relay) ─────
+    @GetMapping("/Admin/Membership/SendSampleEmail")
     public ResponseEntity<Object> sendSampleEmail(@RequestParam(defaultValue = "karthikeyan1472005@gmail.com") String to) {
         Map<String, Object> res = new HashMap<>();
         try {
@@ -206,7 +206,7 @@ public class MembershipController {
         }
 
         if (client == null) {
-            String tempPassword = "kathiravan&co";
+            String tempPassword = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
             client = new Client();
             client.setName(req.getFullName());
             client.setEmail(req.getEmail());

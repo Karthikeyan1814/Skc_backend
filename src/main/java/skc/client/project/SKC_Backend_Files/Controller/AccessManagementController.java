@@ -7,15 +7,26 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 import skc.client.project.SKC_Backend_Files.Repo.AdminRepo;
 import skc.client.project.SKC_Backend_Files.Repo.ClientRepo;
+import skc.client.project.SKC_Backend_Files.Repo.StaffActivityLogRepo;
 import skc.client.project.SKC_Backend_Files.Repo.StaffRepo;
+import skc.client.project.SKC_Backend_Files.Security.JwtFilter;
 import skc.client.project.SKC_Backend_Files.Service.EmailService;
 import skc.client.project.SKC_Backend_Files.Service.NotificationService;
 import skc.client.project.SKC_Backend_Files.Wrapper.AuthUser;
 import skc.client.project.SKC_Backend_Files.entity.Admin;
 import skc.client.project.SKC_Backend_Files.entity.Client;
 import skc.client.project.SKC_Backend_Files.entity.Staff;
+import skc.client.project.SKC_Backend_Files.entity.StaffActivityLog;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.DayOfWeek;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,10 +37,14 @@ public class AccessManagementController {
 
     @Autowired private AdminRepo adminRepo;
     @Autowired private StaffRepo staffRepo;
+    @Autowired private StaffActivityLogRepo staffActivityLogRepo;
     @Autowired private ClientRepo clientRepo;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private EmailService emailService;
     @Autowired private NotificationService notificationService;
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final int MAX_OTP_ATTEMPTS = 5;
 
     // In-memory OTP storage for admin deactivation: key = initiatingAdminId + "_" + targetAdminId
     private static final Map<String, OtpRecord> ADMIN_DEACTIVATE_OTP = new ConcurrentHashMap<>();
@@ -37,7 +52,7 @@ public class AccessManagementController {
     // In-memory OTP storage for admin creation: key = initiatingAdminId + "_" + targetEmail
     private static final Map<String, AdminCreationDraft> ADMIN_CREATION_OTP = new ConcurrentHashMap<>();
 
-    private record OtpRecord(String otp, long expiresAt) {}
+    private record OtpRecord(String otp, long expiresAt, int attempts) {}
 
     private record AdminCreationDraft(
             String name,
@@ -46,7 +61,8 @@ public class AccessManagementController {
             String password,
             String altmobile,
             String otp,
-            long expiresAt
+            long expiresAt,
+            int attempts
     ) {}
 
     // =========================================================================
@@ -56,6 +72,64 @@ public class AccessManagementController {
     @GetMapping("/Admin/Access/Staff")
     public ResponseEntity<List<Staff>> getAllStaff() {
         return ResponseEntity.ok(staffRepo.findAll());
+    }
+
+    @GetMapping("/Admin/Access/Staff/Activity")
+    public ResponseEntity<Object> getStaffActivityAndLiveStatus(
+            @RequestParam(defaultValue = "ALL") String period,
+            @RequestParam(required = false) Long staffId) {
+
+        Instant now = Instant.now();
+        Instant staleCutoff = now.minusSeconds(65);
+
+        // Automatically expire stale sessions where browser tab closed without beacon/logout
+        List<StaffActivityLog> activeSessions = staffActivityLogRepo.findByStatus("ACTIVE");
+        for (StaffActivityLog active : activeSessions) {
+            if (active.getLastHeartbeatAt() == null || active.getLastHeartbeatAt().isBefore(staleCutoff)) {
+                active.setStatus("LOGGED_OUT");
+                active.setLogoutAt(active.getLastHeartbeatAt() != null ? active.getLastHeartbeatAt() : now);
+                active.setLogoutReason("TAB_CLOSED_OR_EXPIRED");
+                staffActivityLogRepo.save(active);
+            }
+        }
+
+        // Build live online map across all staff
+        List<StaffActivityLog> stillActive = staffActivityLogRepo.findByStatus("ACTIVE");
+        Map<Long, Map<String, Object>> liveMap = new HashMap<>();
+        for (StaffActivityLog a : stillActive) {
+            Map<String, Object> info = new HashMap<>();
+            info.put("online", true);
+            info.put("loginAt", a.getLoginAt());
+            info.put("lastHeartbeatAt", a.getLastHeartbeatAt());
+            info.put("sessionKey", a.getSessionKey());
+            info.put("ipAddress", a.getIpAddress());
+            liveMap.put(a.getStaffId(), info);
+        }
+
+        // Filter activity logs by period (WEEK / MONTH / ALL)
+        Instant after = null;
+        ZonedDateTime istNow = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"));
+        if ("WEEK".equalsIgnoreCase(period)) {
+            after = istNow.with(DayOfWeek.MONDAY).truncatedTo(ChronoUnit.DAYS).toInstant();
+        } else if ("MONTH".equalsIgnoreCase(period)) {
+            after = istNow.withDayOfMonth(1).truncatedTo(ChronoUnit.DAYS).toInstant();
+        }
+
+        List<StaffActivityLog> logs;
+        if (staffId != null && after != null) {
+            logs = staffActivityLogRepo.findByStaffIdAndLoginAtAfterOrderByLoginAtDesc(staffId, after);
+        } else if (staffId != null) {
+            logs = staffActivityLogRepo.findByStaffIdOrderByLoginAtDesc(staffId);
+        } else if (after != null) {
+            logs = staffActivityLogRepo.findByLoginAtAfterOrderByLoginAtDesc(after);
+        } else {
+            logs = staffActivityLogRepo.findAllByOrderByLoginAtDesc();
+        }
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("liveMap", liveMap);
+        result.put("logs", logs);
+        return ResponseEntity.ok(result);
     }
 
     @PostMapping("/Admin/Access/Staff/ToggleActive/{id}")
@@ -70,6 +144,18 @@ public class AccessManagementController {
 
         staff.setActive(!staff.isActive());
         staffRepo.save(staff);
+        JwtFilter.invalidateAccountCache("STAFF", id);
+
+        if (!staff.isActive()) {
+            Instant now = Instant.now();
+            List<StaffActivityLog> openLogs = staffActivityLogRepo.findByStaffIdAndStatus(id, "ACTIVE");
+            for (StaffActivityLog log : openLogs) {
+                log.setStatus("LOGGED_OUT");
+                log.setLogoutAt(now);
+                log.setLogoutReason("ADMIN_DEACTIVATED");
+                staffActivityLogRepo.save(log);
+            }
+        }
 
         response.put("status", "success");
         response.put("active", staff.isActive());
@@ -88,9 +174,9 @@ public class AccessManagementController {
         }
 
         String newPassword = body.get("password");
-        if (newPassword == null || newPassword.length() < 4) {
+        if (newPassword == null || newPassword.length() < 8) {
             response.put("status", "failed");
-            response.put("message", "Password must be at least 4 characters");
+            response.put("message", "Password must be at least 8 characters");
             return ResponseEntity.badRequest().body(response);
         }
 
@@ -111,6 +197,7 @@ public class AccessManagementController {
             return ResponseEntity.badRequest().body(response);
         }
         staffRepo.deleteById(id);
+        JwtFilter.invalidateAccountCache("STAFF", id);
         response.put("status", "success");
         response.put("message", "Staff deleted successfully");
         return ResponseEntity.ok(response);
@@ -256,9 +343,9 @@ public class AccessManagementController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        String otp = String.format("%06d", new Random().nextInt(1000000));
+        String otp = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
         String key = user.getId() + "_" + targetAdminId;
-        ADMIN_DEACTIVATE_OTP.put(key, new OtpRecord(otp, System.currentTimeMillis() + 10 * 60 * 1000));
+        ADMIN_DEACTIVATE_OTP.put(key, new OtpRecord(otp, System.currentTimeMillis() + 10 * 60 * 1000, 0));
 
         // Send OTP email to current admin
         emailService.sendAdminDeactivationOtp(currentEmail, targetAdmin.getName(), otp);
@@ -300,9 +387,9 @@ public class AccessManagementController {
         String key = user.getId() + "_" + targetAdminId;
         OtpRecord record = ADMIN_DEACTIVATE_OTP.get(key);
 
-        if (record == null || !record.otp().equals(otp.trim())) {
+        if (record == null) {
             response.put("status", "failed");
-            response.put("message", "Invalid verification code. Please check your email or request a new code.");
+            response.put("message", "Invalid or expired verification code. Please request a new code.");
             return ResponseEntity.badRequest().body(response);
         }
 
@@ -310,6 +397,18 @@ public class AccessManagementController {
             ADMIN_DEACTIVATE_OTP.remove(key);
             response.put("status", "failed");
             response.put("message", "Verification code has expired. Please request a new code.");
+            return ResponseEntity.badRequest().body(response);
+        }
+
+        if (!MessageDigest.isEqual(record.otp().getBytes(StandardCharsets.UTF_8), otp.trim().getBytes(StandardCharsets.UTF_8))) {
+            int nextAttempts = record.attempts() + 1;
+            if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+                ADMIN_DEACTIVATE_OTP.remove(key);
+            } else {
+                ADMIN_DEACTIVATE_OTP.put(key, new OtpRecord(record.otp(), record.expiresAt(), nextAttempts));
+            }
+            response.put("status", "failed");
+            response.put("message", "Invalid verification code. Please check your email or request a new code.");
             return ResponseEntity.badRequest().body(response);
         }
 
@@ -374,9 +473,9 @@ public class AccessManagementController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        if (staff.getPassword() == null || staff.getPassword().length() < 4) {
+        if (staff.getPassword() == null || staff.getPassword().length() < 8) {
             response.put("status", "failed");
-            response.put("message", "Password must be at least 4 characters");
+            response.put("message", "Password must be at least 8 characters");
             return ResponseEntity.badRequest().body(response);
         }
 
@@ -427,9 +526,9 @@ public class AccessManagementController {
         String altmobile = body.get("altmobile");
 
         if (name == null || name.isBlank() || email == null || email.isBlank() ||
-                mobile == null || mobile.isBlank() || password == null || password.length() < 4) {
+                mobile == null || mobile.isBlank() || password == null || password.length() < 8) {
             response.put("status", "failed");
-            response.put("message", "All fields (name, email, 10-digit mobile, password >= 4 chars) are required.");
+            response.put("message", "All fields (name, email, 10-digit mobile, password >= 8 chars) are required.");
             return ResponseEntity.badRequest().body(response);
         }
 
@@ -454,12 +553,12 @@ public class AccessManagementController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        String otp = String.format("%06d", new Random().nextInt(1000000));
+        String otp = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
         String key = user.getId() + "_" + email;
 
         ADMIN_CREATION_OTP.put(key, new AdminCreationDraft(
                 name.trim(), email, mobile.trim(), password, altmobile != null ? altmobile.trim() : "",
-                otp, System.currentTimeMillis() + 10 * 60 * 1000
+                otp, System.currentTimeMillis() + 10 * 60 * 1000, 0
         ));
 
         // Send OTP email to current admin
@@ -500,9 +599,9 @@ public class AccessManagementController {
         String key = user.getId() + "_" + email;
         AdminCreationDraft draft = ADMIN_CREATION_OTP.get(key);
 
-        if (draft == null || !draft.otp().equals(otp.trim())) {
+        if (draft == null) {
             response.put("status", "failed");
-            response.put("message", "Invalid verification code. Please check your email or resend code.");
+            response.put("message", "Invalid or expired verification code. Please initiate creation again.");
             return ResponseEntity.badRequest().body(response);
         }
 
@@ -510,6 +609,21 @@ public class AccessManagementController {
             ADMIN_CREATION_OTP.remove(key);
             response.put("status", "failed");
             response.put("message", "Verification code has expired. Please initiate creation again.");
+            return ResponseEntity.badRequest().body(response);
+        }
+
+        if (!MessageDigest.isEqual(draft.otp().getBytes(StandardCharsets.UTF_8), otp.trim().getBytes(StandardCharsets.UTF_8))) {
+            int nextAttempts = draft.attempts() + 1;
+            if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+                ADMIN_CREATION_OTP.remove(key);
+            } else {
+                ADMIN_CREATION_OTP.put(key, new AdminCreationDraft(
+                        draft.name(), draft.email(), draft.mobile(), draft.password(), draft.altmobile(),
+                        draft.otp(), draft.expiresAt(), nextAttempts
+                ));
+            }
+            response.put("status", "failed");
+            response.put("message", "Invalid verification code. Please check your email or resend code.");
             return ResponseEntity.badRequest().body(response);
         }
 

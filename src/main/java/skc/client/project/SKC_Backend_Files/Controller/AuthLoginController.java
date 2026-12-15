@@ -1,14 +1,19 @@
 package skc.client.project.SKC_Backend_Files.Controller;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -19,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import skc.client.project.SKC_Backend_Files.Repo.AdminRepo;
 import skc.client.project.SKC_Backend_Files.Repo.ClientRepo;
+import skc.client.project.SKC_Backend_Files.Repo.StaffActivityLogRepo;
 import skc.client.project.SKC_Backend_Files.Repo.StaffRepo;
 import skc.client.project.SKC_Backend_Files.Security.JwtUtil;
 import skc.client.project.SKC_Backend_Files.Service.EmailService;
@@ -27,6 +33,7 @@ import skc.client.project.SKC_Backend_Files.dto.LoginRequest;
 import skc.client.project.SKC_Backend_Files.entity.Admin;
 import skc.client.project.SKC_Backend_Files.entity.Client;
 import skc.client.project.SKC_Backend_Files.entity.Staff;
+import skc.client.project.SKC_Backend_Files.entity.StaffActivityLog;
 
 @RestController
 @RequestMapping("/skc")
@@ -36,35 +43,133 @@ public class AuthLoginController {
     @Autowired private AdminRepo adminRepo;
     @Autowired private ClientRepo clientRepo;
     @Autowired private StaffRepo staffRepo;
+    @Autowired private StaffActivityLogRepo staffActivityLogRepo;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private EmailService emailService;
 
-    // In-memory OTP store (email -> [otp, expiryMillis])
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final int MAX_LOGIN_FAILURES = 8;
+    private static final int MAX_OTP_ATTEMPTS = 5;
+    private static final long RATE_WINDOW_MS = 10 * 60 * 1000L;
+
+    // In-memory OTP store (email -> [otp, expiryMillis, attempts])
     private static final Map<String, OtpRecord> OTP_STORE = new ConcurrentHashMap<>();
-    private record OtpRecord(String otp, long expiresAt) {}
+    private record OtpRecord(String otp, long expiresAt, int attempts) {}
 
     // In-memory Staff Login authorization session store (sessionId -> StaffLoginSession)
-    private record StaffLoginSession(Long staffId, String staffName, String staffEmail, String staffMobile, String staffRole, String otp, long expiresAt) {}
+    private record StaffLoginSession(Long staffId, String staffName, String staffEmail, String staffMobile, String staffRole, String otp, long expiresAt, int attempts) {}
     private static final Map<String, StaffLoginSession> STAFF_LOGIN_SESSIONS = new ConcurrentHashMap<>();
+
+    // In-memory brute-force / rate-limit store
+    private record RateLimitRecord(int count, long windowStart) {}
+    private static final Map<String, RateLimitRecord> AUTH_ATTEMPTS = new ConcurrentHashMap<>();
+
+    private String generateSixDigitOtp() {
+        return String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
+    }
+
+    private boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String extractClientIp(HttpServletRequest request) {
+        if (request == null) return "unknown";
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            return xff.split(",")[0].trim();
+        }
+        return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
+    }
+
+    private static final int MAX_AUTH_ATTEMPT_KEYS = 10_000;
+
+    private boolean isRateLimited(String key, int limit) {
+        long now = System.currentTimeMillis();
+        RateLimitRecord rec = AUTH_ATTEMPTS.get(key);
+        if (rec == null || (now - rec.windowStart()) > RATE_WINDOW_MS) {
+            return false;
+        }
+        return rec.count() >= limit;
+    }
+
+    private void recordFailure(String key) {
+        long now = System.currentTimeMillis();
+        if (AUTH_ATTEMPTS.size() > MAX_AUTH_ATTEMPT_KEYS) {
+            for (Map.Entry<String, RateLimitRecord> entry : AUTH_ATTEMPTS.entrySet()) {
+                if ((now - entry.getValue().windowStart()) > RATE_WINDOW_MS) {
+                    AUTH_ATTEMPTS.remove(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        AUTH_ATTEMPTS.compute(key, (k, existing) -> {
+            if (existing == null || (now - existing.windowStart()) > RATE_WINDOW_MS) {
+                return new RateLimitRecord(1, now);
+            }
+            return new RateLimitRecord(existing.count() + 1, existing.windowStart());
+        });
+    }
+
+    /**
+     * Atomically reserves a failure slot or rejects once the per-key limit is reached,
+     * eliminating concurrent check-then-act races under burst traffic.
+     */
+    private boolean tryConsumeFailureSlot(String key, int limit) {
+        long now = System.currentTimeMillis();
+        if (AUTH_ATTEMPTS.size() > MAX_AUTH_ATTEMPT_KEYS) {
+            for (Map.Entry<String, RateLimitRecord> entry : AUTH_ATTEMPTS.entrySet()) {
+                if ((now - entry.getValue().windowStart()) > RATE_WINDOW_MS) {
+                    AUTH_ATTEMPTS.remove(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        final boolean[] allowed = { false };
+        AUTH_ATTEMPTS.compute(key, (k, existing) -> {
+            if (existing == null || (now - existing.windowStart()) > RATE_WINDOW_MS) {
+                allowed[0] = true;
+                return new RateLimitRecord(1, now);
+            }
+            if (existing.count() >= limit) {
+                allowed[0] = false;
+                return existing;
+            }
+            allowed[0] = true;
+            return new RateLimitRecord(existing.count() + 1, existing.windowStart());
+        });
+        return allowed[0];
+    }
+
+    private void clearFailures(String key) {
+        AUTH_ATTEMPTS.remove(key);
+    }
 
     // ─── CLIENT LOGIN ────────────────────────────────────────────────────────────
     @PostMapping("/SignIn/Client")
-    public ResponseEntity<Object> clientLogin(@RequestBody LoginRequest req) {
+    public ResponseEntity<Object> clientLogin(@RequestBody LoginRequest req, HttpServletRequest httpReq) {
         Map<String, Object> response = new HashMap<>();
-        String username = req.getUsername();
-        Client client = null;
+        String username = req.getUsername() != null ? req.getUsername().trim() : "";
+        String rateKey = "CLIENT:" + extractClientIp(httpReq) + ":" + username.toLowerCase();
+        if (isRateLimited(rateKey, MAX_LOGIN_FAILURES)) {
+            response.put("status", "failed");
+            response.put("message", "Too many failed sign-in attempts. Please wait 10 minutes before trying again.");
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(response);
+        }
 
+        Client client = null;
         if (username.contains("@")) {
-            client = clientRepo.findByEmail(username);
+            client = clientRepo.findByEmail(username.toLowerCase());
+            if (client == null) client = clientRepo.findByEmail(username);
         } else if (username.length() == 10) {
             client = clientRepo.findByMobile(username);
         }
 
-        if (client == null || !passwordEncoder.matches(req.getPassword(), client.getPassword())) {
+        if (client == null || req.getPassword() == null || !passwordEncoder.matches(req.getPassword(), client.getPassword())) {
+            recordFailure(rateKey);
             response.put("status", "failed");
             response.put("message", "Invalid credentials");
             return ResponseEntity.badRequest().body(response);
         }
+        clearFailures(rateKey);
 
         boolean clientActive = client.isActive();
         String token = jwtutil.generateToken(client.getMobile(), client.getRole(), client.getId());
@@ -87,22 +192,31 @@ public class AuthLoginController {
 
     // ─── ADMIN LOGIN ─────────────────────────────────────────────────────────────
     @PostMapping("/SignIn/Admin")
-    public ResponseEntity<Object> adminLogin(@RequestBody LoginRequest req) {
+    public ResponseEntity<Object> adminLogin(@RequestBody LoginRequest req, HttpServletRequest httpReq) {
         Map<String, Object> response = new HashMap<>();
-        String username = req.getUsername();
-        Admin admin = null;
+        String username = req.getUsername() != null ? req.getUsername().trim() : "";
+        String rateKey = "ADMIN:" + extractClientIp(httpReq) + ":" + username.toLowerCase();
+        if (isRateLimited(rateKey, MAX_LOGIN_FAILURES)) {
+            response.put("status", "failed");
+            response.put("message", "Too many failed administrator login attempts. Please wait 10 minutes.");
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(response);
+        }
 
+        Admin admin = null;
         if (username.contains("@")) {
-            admin = adminRepo.findByEmail(username);
+            admin = adminRepo.findByEmail(username.toLowerCase());
+            if (admin == null) admin = adminRepo.findByEmail(username);
         } else if (username.length() == 10) {
             admin = adminRepo.findByMobile(username);
         }
 
-        if (admin == null || !passwordEncoder.matches(req.getPassword(), admin.getPassword())) {
+        if (admin == null || req.getPassword() == null || !passwordEncoder.matches(req.getPassword(), admin.getPassword())) {
+            recordFailure(rateKey);
             response.put("status", "failed");
             response.put("message", "Invalid credentials");
             return ResponseEntity.badRequest().body(response);
         }
+        clearFailures(rateKey);
 
         if (!admin.isActive()) {
             response.put("status", "failed");
@@ -121,22 +235,31 @@ public class AuthLoginController {
 
     // ─── STAFF LOGIN: STEP 1 - VERIFY CREDENTIALS & DISPATCH ADMIN OTP ───────────
     @PostMapping("/SignIn/Staff")
-    public ResponseEntity<Object> staffLogin(@RequestBody LoginRequest req) {
+    public ResponseEntity<Object> staffLogin(@RequestBody LoginRequest req, HttpServletRequest httpReq) {
         Map<String, Object> response = new HashMap<>();
-        String username = req.getUsername();
-        Staff staff = null;
+        String username = req.getUsername() != null ? req.getUsername().trim() : "";
+        String rateKey = "STAFF:" + extractClientIp(httpReq) + ":" + username.toLowerCase();
+        if (isRateLimited(rateKey, MAX_LOGIN_FAILURES)) {
+            response.put("status", "failed");
+            response.put("message", "Too many failed staff sign-in attempts. Please wait 10 minutes.");
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(response);
+        }
 
+        Staff staff = null;
         if (username.contains("@")) {
-            staff = staffRepo.findByEmail(username);
+            staff = staffRepo.findByEmail(username.toLowerCase());
+            if (staff == null) staff = staffRepo.findByEmail(username);
         } else if (username.length() == 10) {
             staff = staffRepo.findByMobile(username);
         }
 
-        if (staff == null || !passwordEncoder.matches(req.getPassword(), staff.getPassword())) {
+        if (staff == null || req.getPassword() == null || !passwordEncoder.matches(req.getPassword(), staff.getPassword())) {
+            recordFailure(rateKey);
             response.put("status", "failed");
             response.put("message", "Invalid credentials");
             return ResponseEntity.badRequest().body(response);
         }
+        clearFailures(rateKey);
 
         if (!staff.isActive()) {
             response.put("status", "failed");
@@ -144,13 +267,13 @@ public class AuthLoginController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        // Generate 6-digit OTP and unique session ID
-        String otp = String.format("%06d", new Random().nextInt(1000000));
+        // Generate 6-digit cryptographic OTP and unique session ID
+        String otp = generateSixDigitOtp();
         String sessionId = UUID.randomUUID().toString();
         long expiresAt = System.currentTimeMillis() + 10 * 60 * 1000; // 10 minutes
 
         STAFF_LOGIN_SESSIONS.put(sessionId, new StaffLoginSession(
-            staff.getId(), staff.getName(), staff.getEmail(), staff.getMobile(), staff.getRole(), otp, expiresAt
+            staff.getId(), staff.getName(), staff.getEmail(), staff.getMobile(), staff.getRole(), otp, expiresAt, 0
         ));
 
         // Locate ALL Admin emails to receive authorization OTP
@@ -185,7 +308,7 @@ public class AuthLoginController {
 
     // ─── STAFF LOGIN: STEP 2 - VERIFY ADMIN OTP & COMPLETE LOGIN ─────────────────
     @PostMapping("/SignIn/Staff/VerifyOtp")
-    public ResponseEntity<Object> verifyStaffLoginOtp(@RequestBody Map<String, String> body) {
+    public ResponseEntity<Object> verifyStaffLoginOtp(@RequestBody Map<String, String> body, HttpServletRequest httpReq) {
         String sessionId = body.get("sessionId");
         String enteredOtp = body.get("otp");
         Map<String, Object> response = new HashMap<>();
@@ -204,7 +327,17 @@ public class AuthLoginController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        if (!session.otp().trim().equals(enteredOtp.trim())) {
+        if (!constantTimeEquals(session.otp().trim(), enteredOtp.trim())) {
+            int nextAttempts = session.attempts() + 1;
+            if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+                STAFF_LOGIN_SESSIONS.remove(sessionId);
+                response.put("status", "failed");
+                response.put("message", "Maximum OTP verification attempts exceeded. Please sign in again to obtain a new OTP.");
+                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(response);
+            }
+            STAFF_LOGIN_SESSIONS.put(sessionId, new StaffLoginSession(
+                session.staffId(), session.staffName(), session.staffEmail(), session.staffMobile(), session.staffRole(), session.otp(), session.expiresAt(), nextAttempts
+            ));
             response.put("status", "failed");
             response.put("message", "Invalid OTP. Please enter the exact 6-digit code provided by your Administrator.");
             return ResponseEntity.badRequest().body(response);
@@ -212,10 +345,40 @@ public class AuthLoginController {
 
         // Successfully authorized by Admin OTP
         STAFF_LOGIN_SESSIONS.remove(sessionId);
+        Instant now = Instant.now();
+
+        // Close any stale open sessions for this staff member whose heartbeat expired
+        List<StaffActivityLog> prevOpen = staffActivityLogRepo.findByStaffIdAndStatus(session.staffId(), "ACTIVE");
+        for (StaffActivityLog oldLog : prevOpen) {
+            if (oldLog.getLastHeartbeatAt() == null || oldLog.getLastHeartbeatAt().isBefore(now.minusSeconds(65))) {
+                oldLog.setStatus("LOGGED_OUT");
+                oldLog.setLogoutAt(oldLog.getLastHeartbeatAt() != null ? oldLog.getLastHeartbeatAt() : now);
+                oldLog.setLogoutReason("SESSION_EXPIRED");
+                staffActivityLogRepo.save(oldLog);
+            }
+        }
+
+        // Record fresh session login entry linked to client sessionStorage sessionKey
+        String staffSessionKey = UUID.randomUUID().toString();
+        Staff staffEntity = staffRepo.findById(session.staffId()).orElse(null);
+        StaffActivityLog activityLog = new StaffActivityLog();
+        activityLog.setStaffId(session.staffId());
+        activityLog.setStaffName(session.staffName());
+        activityLog.setStaffEmail(session.staffEmail());
+        activityLog.setStaffMobile(session.staffMobile());
+        activityLog.setDesignation(staffEntity != null ? staffEntity.getDesignation() : "Staff Officer");
+        activityLog.setSessionKey(staffSessionKey);
+        activityLog.setLoginAt(now);
+        activityLog.setLastHeartbeatAt(now);
+        activityLog.setIpAddress(extractClientIp(httpReq));
+        activityLog.setStatus("ACTIVE");
+        staffActivityLogRepo.save(activityLog);
+
         String token = jwtutil.generateToken(session.staffMobile(), session.staffRole(), session.staffId());
         response.put("status", "success");
         response.put("role", session.staffRole());
         response.put("token", token);
+        response.put("sessionKey", staffSessionKey);
         response.put("name", session.staffName());
         response.put("id", session.staffId());
         response.put("message", "Admin authorization verified successfully! Welcome " + session.staffName());
@@ -241,10 +404,10 @@ public class AuthLoginController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        String newOtp = String.format("%06d", new Random().nextInt(1000000));
+        String newOtp = generateSixDigitOtp();
         long expiresAt = System.currentTimeMillis() + 10 * 60 * 1000;
         STAFF_LOGIN_SESSIONS.put(sessionId, new StaffLoginSession(
-            session.staffId(), session.staffName(), session.staffEmail(), session.staffMobile(), session.staffRole(), newOtp, expiresAt
+            session.staffId(), session.staffName(), session.staffEmail(), session.staffMobile(), session.staffRole(), newOtp, expiresAt, 0
         ));
 
         List<String> adminEmails = adminRepo.findAll().stream()
@@ -278,6 +441,9 @@ public class AuthLoginController {
         int atIndex = email.indexOf("@");
         String user = email.substring(0, atIndex);
         String domain = email.substring(atIndex);
+        if (user.isEmpty()) {
+            return "***" + domain;
+        }
         if (user.length() <= 2) {
             return user.charAt(0) + "***" + domain;
         }
@@ -286,31 +452,33 @@ public class AuthLoginController {
 
     // ─── FORGOT PASSWORD: SEND OTP ───────────────────────────────────────────────
     @PostMapping("/SignIn/ForgotPassword/SendOtp")
-    public ResponseEntity<Object> sendForgotPasswordOtp(@RequestBody Map<String, String> body) {
+    public ResponseEntity<Object> sendForgotPasswordOtp(@RequestBody Map<String, String> body, HttpServletRequest httpReq) {
         String email = body.get("email");
         if (email == null || email.trim().isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Please provide a valid email address"));
         }
         email = email.trim().toLowerCase();
+        String rateKey = "OTP_SEND:" + extractClientIp(httpReq) + ":" + email;
+        if (isRateLimited(rateKey, MAX_OTP_ATTEMPTS)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(Map.of("status", "failed", "message", "Too many OTP requests. Please wait 10 minutes before trying again."));
+        }
+        recordFailure(rateKey);
 
-        // Check if user exists in client, admin, or staff
+        // Check if user exists in client, admin, or staff (without leaking account existence)
         boolean exists = clientRepo.findByEmail(email) != null ||
                          adminRepo.findByEmail(email) != null ||
                          staffRepo.findByEmail(email) != null;
 
-        if (!exists) {
-            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "No account registered with this email address"));
+        if (exists) {
+            String otp = generateSixDigitOtp();
+            OTP_STORE.put(email, new OtpRecord(otp, System.currentTimeMillis() + 10 * 60 * 1000, 0));
+            emailService.sendOtpEmail(email, otp);
         }
-
-        String otp = String.format("%06d", new Random().nextInt(1000000));
-        OTP_STORE.put(email, new OtpRecord(otp, System.currentTimeMillis() + 10 * 60 * 1000));
-
-        // Dispatch email
-        emailService.sendOtpEmail(email, otp);
 
         Map<String, Object> res = new HashMap<>();
         res.put("status", "success");
-        res.put("message", "A 6-digit verification code has been sent to " + email);
+        res.put("message", "If an account is registered with " + email + ", a 6-digit verification code has been sent.");
         return ResponseEntity.ok(res);
     }
 
@@ -321,19 +489,30 @@ public class AuthLoginController {
         String otp = body.get("otp");
         String newPassword = body.get("newPassword");
 
-        if (email == null || otp == null || newPassword == null || newPassword.length() < 4) {
-            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Please provide email, valid OTP, and a password with at least 4 characters"));
+        if (email == null || otp == null || newPassword == null || newPassword.length() < 8) {
+            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Please provide email, valid OTP, and a password with at least 8 characters"));
         }
         email = email.trim().toLowerCase();
 
         OtpRecord record = OTP_STORE.get(email);
-        if (record == null || !record.otp().equals(otp.trim())) {
-            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Invalid verification code. Please check your email or resend code."));
+        if (record == null) {
+            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Invalid or expired verification code."));
         }
 
         if (System.currentTimeMillis() > record.expiresAt()) {
             OTP_STORE.remove(email);
             return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Verification code has expired. Please request a new code."));
+        }
+
+        if (!constantTimeEquals(record.otp(), otp.trim())) {
+            int nextAttempts = record.attempts() + 1;
+            if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+                OTP_STORE.remove(email);
+                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                        .body(Map.of("status", "failed", "message", "Too many invalid OTP attempts. Please request a new verification code."));
+            }
+            OTP_STORE.put(email, new OtpRecord(record.otp(), record.expiresAt(), nextAttempts));
+            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Invalid verification code. Please check your email or resend code."));
         }
 
         String encoded = passwordEncoder.encode(newPassword);
@@ -369,8 +548,8 @@ public class AuthLoginController {
             @AuthenticationPrincipal AuthUser user) {
 
         String newPassword = body.get("newPassword");
-        if (newPassword == null || newPassword.length() < 4) {
-            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Password must be at least 4 characters"));
+        if (newPassword == null || newPassword.length() < 8) {
+            return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Password must be at least 8 characters"));
         }
 
         Client client = clientRepo.findById(user.getId()).orElse(null);

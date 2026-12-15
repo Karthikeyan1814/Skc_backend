@@ -59,9 +59,12 @@ public class NotificationController {
 
     // ─── POST: Mark notification as read ──────────────────────────────────────────
     @PostMapping("/Client/Notifications/{id}/Read")
-    public ResponseEntity<Map<String, String>> markReadClient(@PathVariable Long id) {
-        notificationService.markAsRead(id);
-        return ResponseEntity.ok(Map.of("status", "success"));
+    public ResponseEntity<Map<String, String>> markReadClient(@PathVariable Long id, @AuthenticationPrincipal AuthUser user) {
+        if (user == null || user.getId() == null) {
+            return ResponseEntity.status(401).body(Map.of("status", "failed"));
+        }
+        boolean ok = notificationService.markAsReadOwned(id, "CLIENT", user.getId());
+        return ok ? ResponseEntity.ok(Map.of("status", "success")) : ResponseEntity.status(403).body(Map.of("status", "forbidden"));
     }
 
     @PostMapping("/Admin/Notifications/{id}/Read")
@@ -72,7 +75,7 @@ public class NotificationController {
 
     @PostMapping("/Staff/Notifications/{id}/Read")
     public ResponseEntity<Map<String, String>> markReadStaff(@PathVariable Long id) {
-        notificationService.markAsRead(id);
+        notificationService.markAsReadOwned(id, "STAFF", null);
         return ResponseEntity.ok(Map.of("status", "success"));
     }
 
@@ -98,12 +101,15 @@ public class NotificationController {
     // ─── DELETE: Individual Notification ──────────────────────────────────────────
     @DeleteMapping({"/Client/Notifications/{id}", "/Client/Notification/{id}"})
     @PostMapping({"/Client/Notifications/{id}/Delete", "/Client/Notification/{id}/Delete"})
-    public ResponseEntity<Map<String, Object>> deleteClientNotification(@PathVariable Long id) {
-        boolean deleted = notificationService.deleteNotification(id);
+    public ResponseEntity<Map<String, Object>> deleteClientNotification(@PathVariable Long id, @AuthenticationPrincipal AuthUser user) {
+        if (user == null || user.getId() == null) {
+            return ResponseEntity.status(401).body(Map.of("status", "failed"));
+        }
+        boolean deleted = notificationService.deleteNotificationOwned(id, "CLIENT", user.getId());
         if (deleted) {
             return ResponseEntity.ok(Map.of("status", "success", "message", "Notification deleted successfully"));
         }
-        return ResponseEntity.notFound().build();
+        return ResponseEntity.status(403).body(Map.of("status", "forbidden", "message", "Notification not found or access denied"));
     }
 
     @DeleteMapping({"/Admin/Notifications/{id}", "/Admin/Notification/{id}"})
@@ -119,11 +125,11 @@ public class NotificationController {
     @DeleteMapping({"/Staff/Notifications/{id}", "/Staff/Notification/{id}"})
     @PostMapping({"/Staff/Notifications/{id}/Delete", "/Staff/Notification/{id}/Delete"})
     public ResponseEntity<Map<String, Object>> deleteStaffNotification(@PathVariable Long id) {
-        boolean deleted = notificationService.deleteNotification(id);
+        boolean deleted = notificationService.deleteNotificationOwned(id, "STAFF", null);
         if (deleted) {
             return ResponseEntity.ok(Map.of("status", "success", "message", "Notification deleted successfully"));
         }
-        return ResponseEntity.notFound().build();
+        return ResponseEntity.status(403).body(Map.of("status", "forbidden", "message", "Access denied"));
     }
 
     // ─── DELETE: Clear all notifications ──────────────────────────────────────────

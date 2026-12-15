@@ -5,7 +5,9 @@ import java.sql.Date;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,13 +59,46 @@ public class FileHandling {
 	
 	@Value("${aws.bucketName}")
 	private String bucketname;
+
+	private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
+			"pdf", "png", "jpg", "jpeg", "webp", "gif",
+			"doc", "docx", "xls", "xlsx", "csv", "txt",
+			"ppt", "pptx", "zip", "json"
+	);
+
+	private String sanitizeFileName(String name) {
+		if (name == null || name.isBlank()) {
+			return "document";
+		}
+		String base = name.replace("\\", "/");
+		int slashIdx = base.lastIndexOf('/');
+		if (slashIdx >= 0) {
+			base = base.substring(slashIdx + 1);
+		}
+		base = base.replace("..", "")
+				.replaceAll("[\\r\\n\\t\\u0000-\\u001f\"]", "")
+				.replaceAll("[^a-zA-Z0-9._\\- ()]", "_")
+				.trim();
+		return base.isEmpty() ? "document" : base;
+	}
+
+	private boolean isAllowedFileExtension(String fileName) {
+		if (fileName == null) return false;
+		int dot = fileName.lastIndexOf('.');
+		if (dot < 0 || dot == fileName.length() - 1) return false;
+		return ALLOWED_EXTENSIONS.contains(fileName.substring(dot + 1).toLowerCase(Locale.ROOT));
+	}
 	
 	
 	public String setFile(MultipartFile file,Long id) throws IOException {
-		
+		String safeName = sanitizeFileName(file.getOriginalFilename());
+		if (!isAllowedFileExtension(safeName)) {
+			throw new IllegalArgumentException("Unsupported or unsafe file type");
+		}
+
 		FileEntity entity= new FileEntity();
 		
-		entity.setFileName(file.getOriginalFilename());
+		entity.setFileName(safeName);
 		entity.setContentType(file.getContentType());
 		entity.setSize(file.getSize());
 		
@@ -74,11 +109,11 @@ public class FileHandling {
 //		entity.setUserMobile(userdetails.getMobile());
 //		entity.setStatus(userdetails.getStatus());
 		
-		String objectKey = UUID.randomUUID() + "_" + file.getOriginalFilename();
+		String objectKey = UUID.randomUUID() + "_" + safeName;
 		
 		PutObjectRequest request =
 		        PutObjectRequest.builder()
-		                .bucket("karthikeyan-audit-dev")
+		                .bucket(bucketname)
 		                .key(objectKey)
 		                .contentType(file.getContentType())
 		                .build();
@@ -100,15 +135,18 @@ public class FileHandling {
 		
 		String objkey=file.getObjectKey();
 		
-		GetObjectRequest objrequest= GetObjectRequest.builder().bucket("karthikeyan-audit-dev")
+		GetObjectRequest objrequest= GetObjectRequest.builder().bucket(bucketname)
 				.key(objkey).build();
 		
 		ResponseBytes<GetObjectResponse> objBytes = s3Client.getObjectAsBytes(objrequest); //this download the file from AWS 
 		
 		byte[] data=objBytes.asByteArray(); // Store the file into Spring Memory
 		
-		return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\""+file.getFileName()+"\"").contentType(MediaType
-				.parseMediaType(file.getContentType())).body(data);
+		return ResponseEntity.ok()
+				.header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + sanitizeFileName(file.getFileName()) + "\"")
+				.header("X-Content-Type-Options", "nosniff")
+				.contentType(MediaType.APPLICATION_OCTET_STREAM)
+				.body(data);
 		
 		
 	}
@@ -117,10 +155,15 @@ public class FileHandling {
 	
 	public ResponseEntity<Object> GenerateUploadURL(PresignUploadInfo fileInfo , AuthUser user ){
 		
+		String safeName = sanitizeFileName(fileInfo.getFilename());
+		if (!isAllowedFileExtension(safeName)) {
+			return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Unsupported file type"));
+		}
+
 		// create the Object Key
 		Date timeStamp = new Date(System.currentTimeMillis());
 		
-		String Key = user.getRole()+"/"+user.getUsername()+"/"+fileInfo.getFilename()+"/"+fileInfo.getContenttype()+"/"+timeStamp;
+		String Key = user.getRole()+"/"+user.getUsername()+"/"+UUID.randomUUID()+"_"+safeName+"/"+timeStamp;
 		
 		PutObjectRequest putrequest = PutObjectRequest.builder().bucket(bucketname).key(Key).build();
 		

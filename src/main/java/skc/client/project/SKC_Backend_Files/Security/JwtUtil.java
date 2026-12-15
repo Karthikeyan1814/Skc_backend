@@ -16,6 +16,7 @@ public class JwtUtil {
 	private String secret;
 
 	private Key key;
+	private JwtParser jwtParser;
 
 	@jakarta.annotation.PostConstruct
 	public void init() {
@@ -25,6 +26,7 @@ public class JwtUtil {
 			);
 		}
 		this.key = Keys.hmacShaKeyFor(secret.getBytes());
+		this.jwtParser = Jwts.parserBuilder().setSigningKey(this.key).build();
 	}
 
 
@@ -42,43 +44,30 @@ public class JwtUtil {
 				.compact();
 	}
 
+	public Claims extractAllClaims(String token) {
+		JwtParser parser = this.jwtParser != null ? this.jwtParser : Jwts.parserBuilder().setSigningKey(key).build();
+		return parser.parseClaimsJws(token).getBody();
+	}
+
 	public String extractUsername(String token) {
-		return Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token).getBody().getSubject();
+		return extractAllClaims(token).getSubject();
 	}
 
 	public String extractRole(String token) {
-		return Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token).getBody().get("ROLE",
-				String.class);
+		return extractAllClaims(token).get("ROLE", String.class);
 	}
 
 	public Long extractId(String token) {
-		return Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token).getBody().get("ID", Long.class);
+		return extractAllClaims(token).get("ID", Long.class);
 	}
 
 	public boolean validateToken(
 			String token,
 			UserDetails userDetails) {
 
-		String username = extractUsername(token);
-
-		return username.equals(
-				userDetails.getUsername())
-				&&
-				!isTokenExpired(token);
-	}
-
-	private boolean isTokenExpired(
-			String token) {
-
-		Date expiration = Jwts.parserBuilder()
-				.setSigningKey(key)
-				.build()
-				.parseClaimsJws(token)
-				.getBody()
-				.getExpiration();
-
-		return expiration.before(
-				new Date());
+		Claims claims = extractAllClaims(token);
+		return claims.getSubject().equals(userDetails.getUsername())
+				&& !claims.getExpiration().before(new Date());
 	}
 
 }

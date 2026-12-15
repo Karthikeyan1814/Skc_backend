@@ -15,13 +15,13 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 public class S3Config {
 
 	
-	@Value("${aws.access-key}")
+	@Value("${AWS_ACCESS_KEY:${aws.accessKey:${aws.access-key:}}}")
 	private String accessKey;
 
-	@Value("${aws.secret-key}")
+	@Value("${AWS_SECRET_KEY:${aws.secretKey:${aws.secret-key:}}}")
 	private String secretKey;
 	
-	@Value("${aws.region}")
+	@Value("${AWS_REGION:${aws.region:eu-north-1}}")
 	private String region;
 	
 	@Bean
