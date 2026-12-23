@@ -173,7 +173,7 @@ public class FileHandling {
 		
 		String Url = request.url().toString();
 		
-		Map<String,String >response= new HashMap();
+		Map<String,String >response= new HashMap<>();
 		
 		if(Url.isEmpty()) {
 			response.put("status", "failed");

@@ -63,8 +63,9 @@ public class MembershipController {
             res.put("message", "Sample activation email triggered to " + to);
             return ResponseEntity.ok(res);
         } catch (Exception e) {
+            System.err.println("Sample email dispatch error: " + e.getMessage());
             res.put("status", "failed");
-            res.put("error", e.getMessage());
+            res.put("error", "Unable to dispatch sample email at this moment.");
             return ResponseEntity.status(500).body(res);
         }
     }

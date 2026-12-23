@@ -113,10 +113,6 @@ public class AuthLoginController {
 
     private String extractClientIp(HttpServletRequest request) {
         if (request == null) return "unknown";
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            return xff.split(",")[0].trim();
-        }
         return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     }
 
@@ -360,7 +356,7 @@ public class AuthLoginController {
 
     // ─── CLIENT LOGIN: RESEND EMAIL OTP ─────────────────────────────────────────
     @PostMapping("/SignIn/Client/ResendOtp")
-    public ResponseEntity<Object> resendClientLoginOtp(@RequestBody Map<String, String> body) {
+    public ResponseEntity<Object> resendClientLoginOtp(@RequestBody Map<String, String> body, HttpServletRequest httpReq) {
         String sessionId = body.get("sessionId");
         Map<String, Object> response = new HashMap<>();
 
@@ -370,8 +366,16 @@ public class AuthLoginController {
             return ResponseEntity.badRequest().body(response);
         }
 
+        String resendKey = "CLIENT_RESEND:" + extractClientIp(httpReq) + ":" + sessionId;
+        if (!tryConsumeFailureSlot(resendKey, MAX_OTP_ATTEMPTS)) {
+            response.put("status", "failed");
+            response.put("message", "Too many OTP resend requests. Please sign in again later.");
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(response);
+        }
+
         ClientLoginSession session = CLIENT_LOGIN_SESSIONS.get(sessionId);
-        if (session == null) {
+        if (session == null || System.currentTimeMillis() > session.expiresAt()) {
+            CLIENT_LOGIN_SESSIONS.remove(sessionId);
             response.put("status", "failed");
             response.put("message", "Verification session expired. Please sign in again.");
             return ResponseEntity.badRequest().body(response);
@@ -600,7 +604,7 @@ public class AuthLoginController {
 
     // ─── STAFF LOGIN: RESEND ADMIN OTP ───────────────────────────────────────────
     @PostMapping("/SignIn/Staff/ResendOtp")
-    public ResponseEntity<Object> resendStaffLoginOtp(@RequestBody Map<String, String> body) {
+    public ResponseEntity<Object> resendStaffLoginOtp(@RequestBody Map<String, String> body, HttpServletRequest httpReq) {
         String sessionId = body.get("sessionId");
         Map<String, Object> response = new HashMap<>();
 
@@ -610,8 +614,16 @@ public class AuthLoginController {
             return ResponseEntity.badRequest().body(response);
         }
 
+        String resendKey = "STAFF_RESEND:" + extractClientIp(httpReq) + ":" + sessionId;
+        if (!tryConsumeFailureSlot(resendKey, MAX_OTP_ATTEMPTS)) {
+            response.put("status", "failed");
+            response.put("message", "Too many OTP resend requests. Please sign in again later.");
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(response);
+        }
+
         StaffLoginSession session = STAFF_LOGIN_SESSIONS.get(sessionId);
-        if (session == null) {
+        if (session == null || System.currentTimeMillis() > session.expiresAt()) {
+            STAFF_LOGIN_SESSIONS.remove(sessionId);
             response.put("status", "failed");
             response.put("message", "Session expired. Please sign in again.");
             return ResponseEntity.badRequest().body(response);
@@ -734,16 +746,19 @@ public class AuthLoginController {
             client.setPassword(encoded);
             client.setTemppass(false);
             clientRepo.save(client);
+            JwtFilter.invalidateAccountCache("CLIENT", client.getId());
         } else {
             Admin admin = adminRepo.findByEmail(email);
             if (admin != null) {
                 admin.setPassword(encoded);
                 adminRepo.save(admin);
+                JwtFilter.invalidateAccountCache("ADMIN", admin.getId());
             } else {
                 Staff staff = staffRepo.findByEmail(email);
                 if (staff != null) {
                     staff.setPassword(encoded);
                     staffRepo.save(staff);
+                    JwtFilter.invalidateAccountCache("STAFF", staff.getId());
                 } else {
                     return ResponseEntity.badRequest().body(Map.of("status", "failed", "message", "Account not found"));
                 }

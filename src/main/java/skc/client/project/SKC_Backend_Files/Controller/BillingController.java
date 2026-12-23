@@ -63,10 +63,36 @@ public class BillingController {
         });
     }
 
-    // ─── PUBLIC: Get Active Firm Profile & Banking Details for All Dashboards ──
+    // ─── PUBLIC / AUTHENTICATED: Get Firm Profile (masks financial/signature fields for unauthenticated callers) ──
     @GetMapping("/Public/FirmDetails")
-    public ResponseEntity<FirmSettings> getFirmDetails() {
-        return ResponseEntity.ok(getOrCreateFirmSettings());
+    public ResponseEntity<Object> getFirmDetails() {
+        FirmSettings firm = getOrCreateFirmSettings();
+        org.springframework.security.core.Authentication auth =
+                org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        boolean isAuthenticatedPortalUser = auth != null
+                && auth.isAuthenticated()
+                && !(auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken);
+
+        if (isAuthenticatedPortalUser) {
+            return ResponseEntity.ok(firm);
+        }
+
+        // Unauthenticated visitors (Home / Footer / Booking) receive only public contact & office metadata
+        Map<String, Object> publicFirm = new LinkedHashMap<>();
+        publicFirm.put("name", firm.getName());
+        publicFirm.put("subTitle", firm.getSubTitle());
+        publicFirm.put("address", firm.getAddress());
+        publicFirm.put("addressLine2", firm.getAddressLine2());
+        publicFirm.put("city", firm.getCity());
+        publicFirm.put("state", firm.getState());
+        publicFirm.put("stateCode", firm.getStateCode());
+        publicFirm.put("phone", firm.getPhone());
+        publicFirm.put("email", firm.getEmail());
+        publicFirm.put("advisorName", firm.getAdvisorName());
+        publicFirm.put("advisorTitle", firm.getAdvisorTitle());
+        publicFirm.put("logoMode", firm.getLogoMode());
+        publicFirm.put("maintenanceMode", Boolean.TRUE.equals(firm.getMaintenanceMode()));
+        return ResponseEntity.ok(publicFirm);
     }
 
     // ─── ADMIN: Update Firm Profile & Banking Account Settings ───────────────
@@ -124,32 +150,55 @@ public class BillingController {
         return ResponseEntity.ok(res);
     }
 
-    private int computeNextSequence(String type) {
+    private Map<String, Object> computeNextDocumentInfo(String type) {
         String normalizedType = (type != null && "RECEIPT".equalsIgnoreCase(type.trim())) ? "RECEIPT" : "INVOICE";
-        int maxSeq = 299; // Starts series cleanly at 300 if no prior records >= 300 exist
-        for (BillingDocument doc : billingRepo.findAll()) {
+        String defaultPrefix = ("RECEIPT".equals(normalizedType) ? "RCP" : "INV") + "-" + java.time.Year.now().getValue() + "-";
+
+        String prefix = defaultPrefix;
+        int nextSeq = 300;
+        int padWidth = 3;
+        String previousDocNumber = null;
+
+        java.util.regex.Pattern tailPattern = java.util.regex.Pattern.compile("^(.*?)(\\d+)$");
+        List<BillingDocument> ordered = billingRepo.findAllByOrderByCreatedAtDesc();
+        for (BillingDocument doc : ordered) {
             if (doc.getType() == null || !normalizedType.equalsIgnoreCase(doc.getType())) continue;
-            String num = doc.getDocNumber();
-            if (num == null || num.isBlank()) continue;
-            String[] parts = num.trim().split("-");
-            String tailStr = parts[parts.length - 1].replaceAll("\\D", "");
-            if (!tailStr.isEmpty()) {
+            String num = doc.getDocNumber() != null ? doc.getDocNumber().trim() : "";
+            if (num.isEmpty()) continue;
+            java.util.regex.Matcher matcher = tailPattern.matcher(num);
+            if (matcher.matches()) {
                 try {
-                    int tail = Integer.parseInt(tailStr);
-                    if (tail >= 300 && tail > maxSeq) {
-                        maxSeq = tail;
-                    }
+                    long parsed = Long.parseLong(matcher.group(2));
+                    previousDocNumber = num;
+                    prefix = matcher.group(1);
+                    padWidth = Math.max(3, matcher.group(2).length());
+                    nextSeq = (int) parsed + 1;
+                    break;
                 } catch (NumberFormatException ignored) {}
             }
         }
-        return maxSeq + 1;
+
+        String candidate = formatWithPrefix(prefix, nextSeq, padWidth);
+        while (billingRepo.existsByDocNumberIgnoreCase(candidate)) {
+            nextSeq++;
+            candidate = formatWithPrefix(prefix, nextSeq, padWidth);
+        }
+
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("type", normalizedType);
+        info.put("sequence", nextSeq);
+        info.put("docNumber", candidate);
+        if (previousDocNumber != null) {
+            info.put("previousDocNumber", previousDocNumber);
+        }
+        return info;
     }
 
-    private String formatDocNumber(String type, int seq) {
-        String prefix = (type != null && "RECEIPT".equalsIgnoreCase(type.trim())) ? "RCP" : "INV";
-        int year = java.time.Year.now().getValue();
-        String seqStr = seq < 1000 ? String.format("%03d", seq) : String.valueOf(seq);
-        return prefix + "-" + year + "-" + seqStr;
+    private String formatWithPrefix(String prefix, int seq, int padWidth) {
+        String seqStr = seq < Math.pow(10, padWidth)
+                ? String.format("%0" + padWidth + "d", seq)
+                : String.valueOf(seq);
+        return (prefix != null ? prefix : "") + seqStr;
     }
 
     // ─── ADMIN: Get All Filed Billing Documents ──────────────────────────────
@@ -158,20 +207,10 @@ public class BillingController {
         return ResponseEntity.ok(billingRepo.findAllByOrderByCreatedAtDesc());
     }
 
-    // ─── ADMIN: Next Available Sequential Number (Starts at 300+) ────────────
+    // ─── ADMIN: Next Available Sequential Number (Continues Latest Previous Doc or Starts at 300) ──
     @GetMapping("/Admin/Billing/NextNumber")
     public ResponseEntity<Map<String, Object>> getNextDocNumber(@RequestParam(defaultValue = "INVOICE") String type) {
-        int nextSeq = computeNextSequence(type);
-        String nextNumber = formatDocNumber(type, nextSeq);
-        while (billingRepo.existsByDocNumberIgnoreCase(nextNumber)) {
-            nextSeq++;
-            nextNumber = formatDocNumber(type, nextSeq);
-        }
-        return ResponseEntity.ok(Map.of(
-                "type", type.toUpperCase(),
-                "sequence", nextSeq,
-                "docNumber", nextNumber
-        ));
+        return ResponseEntity.ok(computeNextDocumentInfo(type));
     }
 
     // ─── ADMIN: File / Save an Invoice or Payment Receipt ────────────────────
@@ -197,12 +236,7 @@ public class BillingController {
 
             // If user is filing a NEW document whose number already exists, reject with next series suggestion
             if (isNewDoc && existingOpt.isPresent()) {
-                int nextSeq = computeNextSequence(docType);
-                String nextSuggested = formatDocNumber(docType, nextSeq);
-                while (billingRepo.existsByDocNumberIgnoreCase(nextSuggested)) {
-                    nextSeq++;
-                    nextSuggested = formatDocNumber(docType, nextSeq);
-                }
+                String nextSuggested = String.valueOf(computeNextDocumentInfo(docType).get("docNumber"));
                 response.put("status", "duplicate");
                 response.put("message", docNumber + " is already present! Switched to next series number " + nextSuggested + ".");
                 response.put("nextDocNumber", nextSuggested);
@@ -310,8 +344,9 @@ public class BillingController {
             response.put("document", saved);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
+            System.err.println("Billing document save error: " + e.getMessage());
             response.put("status", "failed");
-            response.put("message", e.getMessage());
+            response.put("message", "Unable to save billing document. Please verify fields and retry.");
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
         }
     }

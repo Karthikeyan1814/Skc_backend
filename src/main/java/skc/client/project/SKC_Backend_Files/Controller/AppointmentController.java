@@ -469,8 +469,8 @@ public class AppointmentController {
             @PathVariable Long id,
             @AuthenticationPrincipal AuthUser user) {
         return appointmentRepo.findById(id).map(appt -> {
-            if (user != null && user.getId() != null && appt.getClientId() != null
-                    && !appt.getClientId().equals(user.getId())) {
+            if (user == null || user.getId() == null || appt.getClientId() == null
+                    || !appt.getClientId().equals(user.getId())) {
                 Map<String, Object> err = new HashMap<>();
                 err.put("status", "error");
                 err.put("message", "Unauthorized to delete this consultation appointment.");

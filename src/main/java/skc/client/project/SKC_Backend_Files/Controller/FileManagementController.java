@@ -1287,8 +1287,9 @@ public class FileManagementController {
             res.put("message", "Document successfully emailed to " + receiverEmail);
             return ResponseEntity.ok(res);
         } catch (Exception ex) {
+            System.err.println("Document email dispatch error: " + ex.getMessage());
             res.put("status", "failed");
-            res.put("message", "Failed to send email: " + ex.getMessage());
+            res.put("message", "Failed to send document email. Please verify recipient and retry.");
             return ResponseEntity.status(500).body(res);
         }
     }

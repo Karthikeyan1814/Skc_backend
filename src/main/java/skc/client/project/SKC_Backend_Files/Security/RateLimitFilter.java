@@ -41,7 +41,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
         String uri = request.getRequestURI() != null ? request.getRequestURI() : "";
         boolean isStrictAuthOrPublic = uri.startsWith("/skc/SignIn")
                 || uri.startsWith("/skc/register")
-                || uri.startsWith("/skc/Public/Appointments");
+                || uri.startsWith("/skc/Public/Appointment")
+                || uri.startsWith("/skc/Membership/Request");
 
         int limit = isStrictAuthOrPublic ? AUTH_PUBLIC_WRITE_LIMIT : GENERAL_API_LIMIT;
         String tier = isStrictAuthOrPublic ? "AUTH" : "API";
@@ -88,10 +89,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     private String extractClientIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            return xff.split(",")[0].trim();
-        }
+        // Use Tomcat/Spring resolved remoteAddr (via server.forward-headers-strategy=framework)
+        // to avoid trusting spoofable raw X-Forwarded-For headers from untrusted clients.
         return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     }
 }
