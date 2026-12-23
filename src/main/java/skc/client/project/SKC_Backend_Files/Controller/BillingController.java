@@ -124,10 +124,54 @@ public class BillingController {
         return ResponseEntity.ok(res);
     }
 
+    private int computeNextSequence(String type) {
+        String normalizedType = (type != null && "RECEIPT".equalsIgnoreCase(type.trim())) ? "RECEIPT" : "INVOICE";
+        int maxSeq = 299; // Starts series cleanly at 300 if no prior records >= 300 exist
+        for (BillingDocument doc : billingRepo.findAll()) {
+            if (doc.getType() == null || !normalizedType.equalsIgnoreCase(doc.getType())) continue;
+            String num = doc.getDocNumber();
+            if (num == null || num.isBlank()) continue;
+            String[] parts = num.trim().split("-");
+            String tailStr = parts[parts.length - 1].replaceAll("\\D", "");
+            if (!tailStr.isEmpty()) {
+                try {
+                    int tail = Integer.parseInt(tailStr);
+                    if (tail >= 300 && tail > maxSeq) {
+                        maxSeq = tail;
+                    }
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return maxSeq + 1;
+    }
+
+    private String formatDocNumber(String type, int seq) {
+        String prefix = (type != null && "RECEIPT".equalsIgnoreCase(type.trim())) ? "RCP" : "INV";
+        int year = java.time.Year.now().getValue();
+        String seqStr = seq < 1000 ? String.format("%03d", seq) : String.valueOf(seq);
+        return prefix + "-" + year + "-" + seqStr;
+    }
+
     // ─── ADMIN: Get All Filed Billing Documents ──────────────────────────────
     @GetMapping("/Admin/Billing/Archive")
     public ResponseEntity<List<BillingDocument>> getAdminArchive() {
         return ResponseEntity.ok(billingRepo.findAllByOrderByCreatedAtDesc());
+    }
+
+    // ─── ADMIN: Next Available Sequential Number (Starts at 300+) ────────────
+    @GetMapping("/Admin/Billing/NextNumber")
+    public ResponseEntity<Map<String, Object>> getNextDocNumber(@RequestParam(defaultValue = "INVOICE") String type) {
+        int nextSeq = computeNextSequence(type);
+        String nextNumber = formatDocNumber(type, nextSeq);
+        while (billingRepo.existsByDocNumberIgnoreCase(nextNumber)) {
+            nextSeq++;
+            nextNumber = formatDocNumber(type, nextSeq);
+        }
+        return ResponseEntity.ok(Map.of(
+                "type", type.toUpperCase(),
+                "sequence", nextSeq,
+                "docNumber", nextNumber
+        ));
     }
 
     // ─── ADMIN: File / Save an Invoice or Payment Receipt ────────────────────
@@ -135,16 +179,39 @@ public class BillingController {
     public ResponseEntity<Object> saveDocument(@RequestBody Map<String, Object> payload) {
         Map<String, Object> response = new HashMap<>();
         try {
-            String docNumber = (String) payload.get("docNumber");
-            if (docNumber == null || docNumber.trim().isEmpty()) {
+            String rawDocNumber = payload.get("docNumber") != null ? String.valueOf(payload.get("docNumber")).trim() : "";
+            if (rawDocNumber.isEmpty()) {
                 response.put("status", "failed");
                 response.put("message", "Document number is required");
                 return ResponseEntity.badRequest().body(response);
             }
+            String docNumber = rawDocNumber;
+            String docType = String.valueOf(payload.getOrDefault("type", "INVOICE")).trim().toUpperCase();
+            boolean isNewDoc = Boolean.TRUE.equals(payload.get("isNew"))
+                    || "true".equalsIgnoreCase(String.valueOf(payload.get("isNew")));
 
-            BillingDocument doc = billingRepo.findByDocNumber(docNumber).orElse(new BillingDocument());
+            Optional<BillingDocument> existingOpt = billingRepo.findByDocNumberIgnoreCase(docNumber);
+            if (existingOpt.isEmpty()) {
+                existingOpt = billingRepo.findByDocNumber(docNumber);
+            }
+
+            // If user is filing a NEW document whose number already exists, reject with next series suggestion
+            if (isNewDoc && existingOpt.isPresent()) {
+                int nextSeq = computeNextSequence(docType);
+                String nextSuggested = formatDocNumber(docType, nextSeq);
+                while (billingRepo.existsByDocNumberIgnoreCase(nextSuggested)) {
+                    nextSeq++;
+                    nextSuggested = formatDocNumber(docType, nextSeq);
+                }
+                response.put("status", "duplicate");
+                response.put("message", docNumber + " is already present! Switched to next series number " + nextSuggested + ".");
+                response.put("nextDocNumber", nextSuggested);
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+            }
+
+            BillingDocument doc = existingOpt.orElse(new BillingDocument());
             doc.setDocNumber(docNumber);
-            doc.setType(String.valueOf(payload.getOrDefault("type", "INVOICE")));
+            doc.setType(docType);
 
             // Client particulars
             String clientName = (String) payload.get("clientName");
@@ -249,17 +316,29 @@ public class BillingController {
         }
     }
 
-    // ─── ADMIN: Delete Document ───────────────────────────────────────────────
-    @PostMapping("/Admin/Billing/Delete/{id}")
-    public ResponseEntity<Object> deleteDocument(@PathVariable Long id) {
+    // ─── ADMIN: Delete Document (Supports ID and docNumber fallback) ────────
+    @RequestMapping(value = "/Admin/Billing/Delete/{id}", method = {RequestMethod.POST, RequestMethod.DELETE})
+    public ResponseEntity<Object> deleteDocument(
+            @PathVariable Long id,
+            @RequestParam(required = false) String docNumber) {
         Map<String, Object> response = new HashMap<>();
-        if (!billingRepo.existsById(id)) {
-            response.put("status", "failed");
-            response.put("message", "Document not found");
-            return ResponseEntity.badRequest().body(response);
+        Optional<BillingDocument> target = billingRepo.findById(id);
+        if (target.isEmpty() && docNumber != null && !docNumber.isBlank()) {
+            target = billingRepo.findByDocNumberIgnoreCase(docNumber.trim());
         }
-        billingRepo.deleteById(id);
+        if (target.isEmpty()) {
+            response.put("status", "failed");
+            response.put("message", "Document not found in database");
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
+        }
+        BillingDocument found = target.get();
+        String deletedNumber = found.getDocNumber();
+        Long deletedId = found.getId();
+        billingRepo.deleteById(deletedId);
+        billingRepo.flush();
         response.put("status", "success");
+        response.put("deletedId", deletedId);
+        response.put("docNumber", deletedNumber);
         return ResponseEntity.ok(response);
     }
 

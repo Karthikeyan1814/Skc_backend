@@ -53,6 +53,13 @@ public class FirmSettings {
     @Column(columnDefinition = "TEXT")
     private String brandingJson;
 
+    private Boolean maintenanceMode = false;
+
+    @Column(columnDefinition = "TEXT")
+    private String maintenanceMessage = "The website is undergoing scheduled maintenance. Please check the site later.";
+
+    private LocalDateTime maintenanceUpdatedAt;
+
     private LocalDateTime updatedAt;
 
     @PrePersist
@@ -146,6 +153,15 @@ public class FirmSettings {
 
     public String getBrandingJson() { return brandingJson; }
     public void setBrandingJson(String brandingJson) { this.brandingJson = brandingJson; }
+
+    public Boolean getMaintenanceMode() { return Boolean.TRUE.equals(maintenanceMode); }
+    public void setMaintenanceMode(Boolean maintenanceMode) { this.maintenanceMode = maintenanceMode; }
+
+    public String getMaintenanceMessage() { return maintenanceMessage; }
+    public void setMaintenanceMessage(String maintenanceMessage) { this.maintenanceMessage = maintenanceMessage; }
+
+    public LocalDateTime getMaintenanceUpdatedAt() { return maintenanceUpdatedAt; }
+    public void setMaintenanceUpdatedAt(LocalDateTime maintenanceUpdatedAt) { this.maintenanceUpdatedAt = maintenanceUpdatedAt; }
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }

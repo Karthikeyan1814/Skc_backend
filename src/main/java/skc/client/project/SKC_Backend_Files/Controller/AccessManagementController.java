@@ -6,6 +6,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 import skc.client.project.SKC_Backend_Files.Repo.AdminRepo;
+import skc.client.project.SKC_Backend_Files.Repo.ClientActivityLogRepo;
 import skc.client.project.SKC_Backend_Files.Repo.ClientRepo;
 import skc.client.project.SKC_Backend_Files.Repo.StaffActivityLogRepo;
 import skc.client.project.SKC_Backend_Files.Repo.StaffRepo;
@@ -15,6 +16,7 @@ import skc.client.project.SKC_Backend_Files.Service.NotificationService;
 import skc.client.project.SKC_Backend_Files.Wrapper.AuthUser;
 import skc.client.project.SKC_Backend_Files.entity.Admin;
 import skc.client.project.SKC_Backend_Files.entity.Client;
+import skc.client.project.SKC_Backend_Files.entity.ClientActivityLog;
 import skc.client.project.SKC_Backend_Files.entity.Staff;
 import skc.client.project.SKC_Backend_Files.entity.StaffActivityLog;
 
@@ -38,6 +40,7 @@ public class AccessManagementController {
     @Autowired private AdminRepo adminRepo;
     @Autowired private StaffRepo staffRepo;
     @Autowired private StaffActivityLogRepo staffActivityLogRepo;
+    @Autowired private ClientActivityLogRepo clientActivityLogRepo;
     @Autowired private ClientRepo clientRepo;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private EmailService emailService;
@@ -225,6 +228,7 @@ public class AccessManagementController {
             map.put("membershipPlan", c.getMembershipPlan());
             map.put("membershipExpiry", c.getMembershipExpiry());
             map.put("active", c.isActive());
+            map.put("isTempPass", c.isTemppass());
             map.put("reconsultationRequested", Boolean.TRUE.equals(c.isReconsultationRequested()));
             map.put("reconsultationNotes", c.getReconsultationNotes());
             map.put("reconsultationRequestedAt", c.getReconsultationRequestedAt());
@@ -232,6 +236,68 @@ public class AccessManagementController {
             result.add(map);
         }
 
+        return ResponseEntity.ok(result);
+    }
+
+    @GetMapping("/Admin/Access/Clients/Activity")
+    public ResponseEntity<Object> getClientActivityAndLiveStatus(
+            @RequestParam(defaultValue = "ALL") String period,
+            @RequestParam(required = false) Long clientId) {
+
+        Instant now = Instant.now();
+        Instant staleCutoff = now.minusSeconds(65);
+
+        // Automatically expire stale or 1-hour-expired active client sessions
+        List<ClientActivityLog> activeSessions = clientActivityLogRepo.findByStatus("ACTIVE");
+        for (ClientActivityLog active : activeSessions) {
+            if (active.getExpiresAt() != null && now.isAfter(active.getExpiresAt())) {
+                active.setStatus("LOGGED_OUT");
+                active.setLogoutAt(active.getExpiresAt());
+                active.setLogoutReason("SESSION_EXPIRED_1HR");
+                clientActivityLogRepo.save(active);
+            } else if (active.getLastHeartbeatAt() == null || active.getLastHeartbeatAt().isBefore(staleCutoff)) {
+                active.setStatus("LOGGED_OUT");
+                active.setLogoutAt(active.getLastHeartbeatAt() != null ? active.getLastHeartbeatAt() : now);
+                active.setLogoutReason("TAB_CLOSED_OR_EXPIRED");
+                clientActivityLogRepo.save(active);
+            }
+        }
+
+        List<ClientActivityLog> stillActive = clientActivityLogRepo.findByStatus("ACTIVE");
+        Map<Long, Map<String, Object>> liveMap = new HashMap<>();
+        for (ClientActivityLog a : stillActive) {
+            Map<String, Object> info = new HashMap<>();
+            info.put("online", true);
+            info.put("loginAt", a.getLoginAt());
+            info.put("expiresAt", a.getExpiresAt());
+            info.put("lastHeartbeatAt", a.getLastHeartbeatAt());
+            info.put("sessionKey", a.getSessionKey());
+            info.put("ipAddress", a.getIpAddress());
+            liveMap.put(a.getClientId(), info);
+        }
+
+        Instant after = null;
+        ZonedDateTime istNow = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"));
+        if ("WEEK".equalsIgnoreCase(period)) {
+            after = istNow.with(DayOfWeek.MONDAY).truncatedTo(ChronoUnit.DAYS).toInstant();
+        } else if ("MONTH".equalsIgnoreCase(period)) {
+            after = istNow.withDayOfMonth(1).truncatedTo(ChronoUnit.DAYS).toInstant();
+        }
+
+        List<ClientActivityLog> logs;
+        if (clientId != null && after != null) {
+            logs = clientActivityLogRepo.findByClientIdAndLoginAtAfterOrderByLoginAtDesc(clientId, after);
+        } else if (clientId != null) {
+            logs = clientActivityLogRepo.findByClientIdOrderByLoginAtDesc(clientId);
+        } else if (after != null) {
+            logs = clientActivityLogRepo.findByLoginAtAfterOrderByLoginAtDesc(after);
+        } else {
+            logs = clientActivityLogRepo.findAllByOrderByLoginAtDesc();
+        }
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("liveMap", liveMap);
+        result.put("logs", logs);
         return ResponseEntity.ok(result);
     }
 
@@ -736,6 +802,7 @@ public class AccessManagementController {
         response.put("mobile", client.getMobile());
         response.put("legalname", client.getLegalname());
         response.put("active", client.isActive());
+        response.put("isTempPass", client.isTemppass());
         response.put("isDeactivated", !client.isActive());
         response.put("reconsultationRequested", Boolean.TRUE.equals(client.isReconsultationRequested()));
         response.put("reconsultationNotes", client.getReconsultationNotes());

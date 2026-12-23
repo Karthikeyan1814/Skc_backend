@@ -12,6 +12,10 @@ public interface BillingDocumentRepo extends JpaRepository<BillingDocument, Long
 
     Optional<BillingDocument> findByDocNumber(String docNumber);
 
+    Optional<BillingDocument> findByDocNumberIgnoreCase(String docNumber);
+
+    boolean existsByDocNumberIgnoreCase(String docNumber);
+
     List<BillingDocument> findAllByOrderByCreatedAtDesc();
 
     @Query("SELECT b FROM BillingDocument b WHERE b.isArchived = false AND (" +

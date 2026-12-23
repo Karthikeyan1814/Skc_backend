@@ -556,6 +556,107 @@ public class EmailService {
     }
 
     /**
+     * Sends 6-digit login verification OTP directly to Client's registered email on every sign-in.
+     */
+    public void sendClientLoginOtp(String clientEmail, String clientName, String otp) {
+        try {
+            String safeName = (clientName != null && !clientName.isBlank()) ? clientName : "Valued Client";
+            String html = """
+                <!DOCTYPE html>
+                <html>
+                <body style="font-family: 'Segoe UI', Arial, sans-serif; background:#f1f5f9; padding:20px; color:#0f172a; margin:0;">
+                  <div style="max-width:520px; margin:0 auto; background:#ffffff; border-radius:14px; overflow:hidden; border:1px solid #cbd5e1; box-shadow:0 8px 24px rgba(15,23,42,0.08);">
+                    <div style="background:linear-gradient(135deg, #1e1b4b, #4338ca); padding:24px 28px; text-align:left; color:#ffffff;">
+                      <div style="display:inline-block; background:rgba(255,255,255,0.2); padding:4px 12px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:0.5px; margin-bottom:8px;">
+                        CLIENT PORTAL SECURITY
+                      </div>
+                      <h2 style="margin:0; font-size:20px; font-weight:800;">🔐 Sign-In Verification Code (OTP)</h2>
+                    </div>
+
+                    <div style="padding:26px 28px;">
+                      <p style="font-size:14px; color:#334155; margin:0 0 14px 0;">
+                        Dear <strong>%s</strong>,
+                      </p>
+                      <p style="font-size:13.5px; color:#475569; line-height:1.6; margin:0 0 18px 0;">
+                        Use the 6-digit One-Time Password below to verify your email and complete your sign-in to the <strong>Sri Kathiravan &amp; Co.</strong> Client Portal. Your session will remain active for 1 hour or until you close the browser.
+                      </p>
+
+                      <div style="background:#f8fafc; border:2px dashed #4f46e5; border-radius:12px; padding:18px; text-align:center; margin:18px 0;">
+                        <span style="font-size:11.5px; font-weight:700; color:#64748b; letter-spacing:1px; text-transform:uppercase;">Your Login OTP Code</span>
+                        <div style="font-size:34px; font-weight:900; letter-spacing:8px; color:#1e1b4b; margin:8px 0;">
+                          %s
+                        </div>
+                        <span style="font-size:11.5px; color:#dc2626; font-weight:700;">Expires in 10 minutes &bull; Do not share this code</span>
+                      </div>
+
+                      <div style="font-size:12px; color:#64748b; background:#fefce8; border:1px solid #fde68a; border-radius:8px; padding:12px; margin-top:16px; line-height:1.5;">
+                        ⚠️ If you did not attempt to sign in, please ignore this email and contact our office immediately to secure your account.
+                      </div>
+                    </div>
+                  </div>
+                </body>
+                </html>
+                """.formatted(safeName, otp);
+
+            sendHtmlEmail(clientEmail, "🔐 Client Portal Login OTP: " + otp + " – Sri Kathiravan & Co.", html);
+            System.out.println(">>> [EmailService] Client login OTP dispatched to: " + clientEmail);
+        } catch (Exception e) {
+            System.err.println("Failed to send client login OTP to " + clientEmail + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * Sends automated developer broadcast email to a registered user using exact subject and escaped HTML message.
+     */
+    public void sendDevAutomatedBroadcastEmail(String to, String recipientName, String subject, String messageBody) throws MessagingException {
+        String safeName = (recipientName != null && !recipientName.isBlank()) ? recipientName : "Valued User";
+        String safeSubject = (subject != null && !subject.isBlank()) ? subject.trim() : "Important Update – Sri Kathiravan & Co.";
+        String escapedBody = (messageBody != null ? messageBody : "")
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\r\n", "<br/>")
+                .replace("\n", "<br/>");
+
+        String html = """
+            <!DOCTYPE html>
+            <html>
+            <body style="font-family: 'Segoe UI', Arial, sans-serif; background:#f1f5f9; padding:20px; color:#0f172a; margin:0;">
+              <div style="max-width:580px; margin:0 auto; background:#ffffff; border-radius:14px; overflow:hidden; border:1px solid #cbd5e1; box-shadow:0 8px 24px rgba(15,23,42,0.08);">
+                <div style="background:linear-gradient(135deg, #1e1b4b, #312e81); padding:24px 28px; color:#ffffff;">
+                  <div style="display:inline-block; background:rgba(245,158,11,0.2); border:1px solid rgba(251,191,36,0.45); color:#fde68a; padding:3px 10px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:0.5px; margin-bottom:8px;">
+                    AUTOMATED PORTAL COMMUNICATION
+                  </div>
+                  <h2 style="margin:0; font-size:20px; font-weight:800;">Sri Kathiravan &amp; Co.</h2>
+                  <p style="margin:4px 0 0; font-size:12.5px; color:#c7d2fe;">%s</p>
+                </div>
+
+                <div style="padding:26px 28px;">
+                  <p style="font-size:14.5px; color:#0f172a; margin:0 0 14px 0;">
+                    Dear <strong>%s</strong>,
+                  </p>
+                  <div style="font-size:14px; color:#334155; line-height:1.7; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px 18px;">
+                    %s
+                  </div>
+                  <div style="margin-top:22px; text-align:center;">
+                    <a href="https://www.srikathiravanandco.in/" style="background:#1e1b4b; color:#ffffff; padding:10px 22px; border-radius:8px; text-decoration:none; font-size:13px; font-weight:700; display:inline-block;">
+                      Visit Sri Kathiravan &amp; Co. Portal
+                    </a>
+                  </div>
+                </div>
+
+                <div style="background:#f8fafc; border-top:1px solid #e2e8f0; padding:14px 24px; font-size:11.5px; color:#64748b; text-align:center;">
+                  This is an automated system email from Sri Kathiravan &amp; Co. Tax &amp; Audit Portal (srikathiravanandco.in).
+                </div>
+              </div>
+            </body>
+            </html>
+            """.formatted(safeSubject.replace("<", "&lt;").replace(">", "&gt;"), safeName.replace("<", "&lt;").replace(">", "&gt;"), escapedBody);
+
+        sendHtmlEmail(to, safeSubject, html);
+    }
+
+    /**
      * Sends membership plan activation email to client with plan details and expiry.
      */
     public void sendMembershipActivationEmail(String to, String clientName, String planType, int months, String expiryDate, String adminNote) {

@@ -51,6 +51,9 @@ public class SecurityConfig {
                     // CORS preflight
                     auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll();
 
+                    // Developer Control Console routes (Strictly DEV role only)
+                    auth.requestMatchers("/skc/Dev/**").hasRole("DEV");
+
                     // Client registration: Admin & Staff only (no public self-registration)
                     auth.requestMatchers("/skc/register/Client").hasAnyRole("ADMIN", "STAFF");
                     // Admin/Staff registration endpoints: strictly Admin only

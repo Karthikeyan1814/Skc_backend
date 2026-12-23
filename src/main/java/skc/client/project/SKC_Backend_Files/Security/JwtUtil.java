@@ -30,18 +30,28 @@ public class JwtUtil {
 	}
 
 
-	// Token expiration duration: 60 Days (60 * 24 * 60 * 60 * 1000 ms)
+	// Token expiration duration: 60 Days (60 * 24 * 60 * 60 * 1000 ms) for Admin/Staff
 	public static final long EXPIRATION_TIME_MS = 60L * 24L * 60L * 60L * 1000L;
 
+	// Client token expiration duration: strictly 1 Hour (60 * 60 * 1000 ms)
+	public static final long CLIENT_EXPIRATION_TIME_MS = 60L * 60L * 1000L;
+
 	public String generateToken(String username, String role, Long id) {
-		return Jwts.builder()
+		long ttl = "CLIENT".equalsIgnoreCase(role) ? CLIENT_EXPIRATION_TIME_MS : EXPIRATION_TIME_MS;
+		return generateTokenWithExpiry(username, role, id, ttl, null);
+	}
+
+	public String generateTokenWithExpiry(String username, String role, Long id, long expirationMs, String sessionKey) {
+		JwtBuilder builder = Jwts.builder()
 				.setSubject(username)
 				.claim("ROLE", role)
 				.claim("ID", id)
 				.setIssuedAt(new Date())
-				.setExpiration(new Date(System.currentTimeMillis() + EXPIRATION_TIME_MS))
-				.signWith(key, SignatureAlgorithm.HS256)
-				.compact();
+				.setExpiration(new Date(System.currentTimeMillis() + expirationMs));
+		if (sessionKey != null && !sessionKey.isBlank()) {
+			builder.claim("SESSION_KEY", sessionKey);
+		}
+		return builder.signWith(key, SignatureAlgorithm.HS256).compact();
 	}
 
 	public Claims extractAllClaims(String token) {
@@ -59,6 +69,10 @@ public class JwtUtil {
 
 	public Long extractId(String token) {
 		return extractAllClaims(token).get("ID", Long.class);
+	}
+
+	public String extractSessionKey(String token) {
+		return extractAllClaims(token).get("SESSION_KEY", String.class);
 	}
 
 	public boolean validateToken(
