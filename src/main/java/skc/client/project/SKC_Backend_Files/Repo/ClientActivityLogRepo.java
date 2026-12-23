@@ -1,6 +1,7 @@
 package skc.client.project.SKC_Backend_Files.Repo;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Transactional;
 import skc.client.project.SKC_Backend_Files.entity.ClientActivityLog;
 
 import java.time.Instant;
@@ -24,4 +25,10 @@ public interface ClientActivityLogRepo extends JpaRepository<ClientActivityLog, 
     Optional<ClientActivityLog> findBySessionKey(String sessionKey);
 
     Optional<ClientActivityLog> findFirstByClientIdAndStatusOrderByLoginAtDesc(Long clientId, String status);
+
+    @Transactional
+    long deleteByLoginAtBetween(Instant start, Instant end);
+
+    @Transactional
+    long deleteByClientIdAndLoginAtBetween(Long clientId, Instant start, Instant end);
 }

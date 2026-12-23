@@ -25,6 +25,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -133,6 +134,39 @@ public class AccessManagementController {
         result.put("liveMap", liveMap);
         result.put("logs", logs);
         return ResponseEntity.ok(result);
+    }
+
+    @RequestMapping(value = "/Admin/Access/Staff/Activity/DeleteByDate", method = {RequestMethod.DELETE, RequestMethod.POST})
+    public ResponseEntity<Object> deleteStaffLogsByDateRange(
+            @RequestParam String fromDate,
+            @RequestParam String toDate,
+            @RequestParam(required = false) Long staffId) {
+        Map<String, Object> res = new HashMap<>();
+        try {
+            LocalDate from = LocalDate.parse(fromDate.trim());
+            LocalDate to = LocalDate.parse(toDate.trim());
+            if (from.isAfter(to)) {
+                res.put("status", "failed");
+                res.put("message", "From date cannot be after To date.");
+                return ResponseEntity.badRequest().body(res);
+            }
+            ZoneId ist = ZoneId.of("Asia/Kolkata");
+            Instant start = from.atStartOfDay(ist).toInstant();
+            Instant end = to.plusDays(1).atStartOfDay(ist).toInstant().minusNanos(1);
+
+            long deletedCount = (staffId != null)
+                    ? staffActivityLogRepo.deleteByStaffIdAndLoginAtBetween(staffId, start, end)
+                    : staffActivityLogRepo.deleteByLoginAtBetween(start, end);
+
+            res.put("status", "success");
+            res.put("deletedCount", deletedCount);
+            res.put("message", deletedCount + " staff activity log(s) deleted for " + from + " to " + to + ".");
+            return ResponseEntity.ok(res);
+        } catch (Exception e) {
+            res.put("status", "failed");
+            res.put("message", "Invalid date format. Please select valid From and To dates.");
+            return ResponseEntity.badRequest().body(res);
+        }
     }
 
     @PostMapping("/Admin/Access/Staff/ToggleActive/{id}")
@@ -299,6 +333,39 @@ public class AccessManagementController {
         result.put("liveMap", liveMap);
         result.put("logs", logs);
         return ResponseEntity.ok(result);
+    }
+
+    @RequestMapping(value = "/Admin/Access/Clients/Activity/DeleteByDate", method = {RequestMethod.DELETE, RequestMethod.POST})
+    public ResponseEntity<Object> deleteClientLogsByDateRange(
+            @RequestParam String fromDate,
+            @RequestParam String toDate,
+            @RequestParam(required = false) Long clientId) {
+        Map<String, Object> res = new HashMap<>();
+        try {
+            LocalDate from = LocalDate.parse(fromDate.trim());
+            LocalDate to = LocalDate.parse(toDate.trim());
+            if (from.isAfter(to)) {
+                res.put("status", "failed");
+                res.put("message", "From date cannot be after To date.");
+                return ResponseEntity.badRequest().body(res);
+            }
+            ZoneId ist = ZoneId.of("Asia/Kolkata");
+            Instant start = from.atStartOfDay(ist).toInstant();
+            Instant end = to.plusDays(1).atStartOfDay(ist).toInstant().minusNanos(1);
+
+            long deletedCount = (clientId != null)
+                    ? clientActivityLogRepo.deleteByClientIdAndLoginAtBetween(clientId, start, end)
+                    : clientActivityLogRepo.deleteByLoginAtBetween(start, end);
+
+            res.put("status", "success");
+            res.put("deletedCount", deletedCount);
+            res.put("message", deletedCount + " client activity log(s) deleted for " + from + " to " + to + ".");
+            return ResponseEntity.ok(res);
+        } catch (Exception e) {
+            res.put("status", "failed");
+            res.put("message", "Invalid date format. Please select valid From and To dates.");
+            return ResponseEntity.badRequest().body(res);
+        }
     }
 
     @PostMapping("/Admin/Access/Clients/ToggleActive/{id}")

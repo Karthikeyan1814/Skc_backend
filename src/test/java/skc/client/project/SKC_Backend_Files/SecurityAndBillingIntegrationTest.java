@@ -11,6 +11,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import skc.client.project.SKC_Backend_Files.Controller.AccessManagementController;
 import skc.client.project.SKC_Backend_Files.Controller.AppointmentController;
 import skc.client.project.SKC_Backend_Files.Controller.AuthLoginController;
 import skc.client.project.SKC_Backend_Files.Controller.BillingController;
@@ -367,5 +368,37 @@ class SecurityAndBillingIntegrationTest {
         MockHttpServletResponse resp2 = new MockHttpServletResponse();
         jwtFilter.doFilter(req2, resp2, new MockFilterChain());
         assertNull(org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    @Test
+    void adminCanDeleteStaffAndClientActivityLogsByDateRange() throws Exception {
+        AccessManagementController accessController = new AccessManagementController();
+        ReflectionTestUtils.setField(accessController, "staffActivityLogRepo", staffActivityLogRepo);
+        ReflectionTestUtils.setField(accessController, "clientActivityLogRepo", clientActivityLogRepo);
+
+        when(staffActivityLogRepo.deleteByLoginAtBetween(any(Instant.class), any(Instant.class))).thenReturn(4L);
+        when(clientActivityLogRepo.deleteByClientIdAndLoginAtBetween(eq(101L), any(Instant.class), any(Instant.class))).thenReturn(2L);
+
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(accessController).build();
+        mvc.perform(delete("/skc/Admin/Access/Staff/Activity/DeleteByDate")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-24"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("success"))
+                .andExpect(jsonPath("$.deletedCount").value(4));
+
+        mvc.perform(delete("/skc/Admin/Access/Clients/Activity/DeleteByDate")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-24")
+                        .param("clientId", "101"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("success"))
+                .andExpect(jsonPath("$.deletedCount").value(2));
+
+        // Inverted range must return 400 Bad Request
+        mvc.perform(delete("/skc/Admin/Access/Staff/Activity/DeleteByDate")
+                        .param("fromDate", "2026-12-25")
+                        .param("toDate", "2026-12-01"))
+                .andExpect(status().isBadRequest());
     }
 }
